@@ -51,6 +51,8 @@ export enum URL {
   BLOCK_ACTION = 'home.php?mod=spacecp&ac=friend&op=blacklist',
   DARKROOM = 'forum.php?mod=misc&action=showdarkroom&ajaxdata=json',
   ATTENDANCE_WEB = 'study_daily_attendance-daily_attendance.html?inajax=1&version=1',
+  CHECKIN_PAGE = 'muanyun_053-muanyun_053.html?mobile=no',
+  CHECKIN_ACTION = 'plugin.php?id=muanyun_053&op=checkin',
   ATTACHMENT_DOWNLOAD = 'forum.php?mod=attachment&aid=',
   REPORT_POST = 'misc.php?mod=report&inajax=1'
 }

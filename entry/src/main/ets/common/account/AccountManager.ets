@@ -19,7 +19,7 @@ import { LoginResultApp } from '../../api/model/app/login'
 import { BlockListSetUser, clearBlockList } from '../dataStore/BlockUser'
 import { promptAction } from '@kit.ArkUI'
 import { clearDraft, DraftDbSetUser } from '../dataStore/DraftData'
-// import { waitFor } from '../AwaitUtil'
+import { waitFor } from '../AwaitUtil'
 import { Event } from '../Events'
 import { PropKey } from '../Constants'
 import { ApiCacheSetUser, clearApiCache } from '../dataStore/ApiCacheData'
@@ -276,59 +276,113 @@ export function initAccountManager() {
   })().finally(() => restoreAccountFinished()))
 }
 
-export async function dailySign() {
-  /*
-  // 如果走app接口签到，还能同时更新sid，一举两得
-  // 可惜app签到在sid格式改了之后就不能用了
-  const now = new Date()
-  const todayAtMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0)
-  PreferenceManager.readonly(async conf => {
-    const uidList = Object.keys(conf.account_list)
-    for (const uid of uidList) {
-      const user = conf.account_list[uid]
-      if (user.lastSign == undefined || user.lastSign < todayAtMidnight.getTime()) {
-        const formhash = await queryAsset(formhashAssetAlias.get(uid))
-        const cookie = await queryAsset(cookieAssetAlias.get(uid))
-        if (formhash && formhash.length > 0 && cookie && cookie.length > 0) {
-          const req = new request<string>(URL.ATTENDANCE_WEB, URL.WEB_BASE)
-          if (cookie && cookie.length > 0) {
-            req.overrideCookie(json.parse(cookie[0]))
-          }
-          try {
-            const sign = await req.toText()
-              .post({
-                'formhash': formhash[0]
-              })
-            const signResult = extractSucceedMsg(sign)
-            if (signResult || sign.includes('已签到')) {
-              if (signResult) {
-                promptAction.showToast({
-                  message: `${conf.account_list[uid].name}: ${signResult}`,
-                  duration: 2000
-                })
-              }
-              await PreferenceManager.modify(conf => {
-                conf.account_list[uid].lastSign = now.getTime()
-              })
-              await waitFor(2500)
-            }
-          } catch (e) {
-          }
-        }
-      }
-    }
-  })
-  */
+// 插件页对无 UA 的 plugin.php 请求会返回 503，签到相关请求统一带上桌面 UA
+const CHECKIN_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
+const CHECKIN_FORMHASH_PATTERN = /name="formhash" value="([^"]+)"/
+const CHECKIN_MESSAGE_PATTERN = /muanyun-053-message-text">([\s\S]*?)<\/div>/
+const CHECKIN_TOAST_DURATION = 2500
+const CHECKIN_TOAST_INTERVAL = 2600
+
+interface CheckinResult {
+  done: boolean
+  message: string
 }
 
-/*
-function extractSucceedMsg(input: string): string | null {
-  const pattern = /succeedhandle_\w*?\('[^']*', '([^']*)',/
-  const match = input.match(pattern)
-  if (match && match[1]) {
-    return match[1]
-  } else {
-    return null
+async function queryCheckinFormhash(cookie: Object): Promise<string> {
+  const html = await new request<string>(URL.CHECKIN_PAGE, URL.WEB_BASE)
+    .header('User-Agent', CHECKIN_UA)
+    .overrideCookie(cookie)
+    .timeout(8000)
+    .toText()
+    .get()
+  const matched = html.match(CHECKIN_FORMHASH_PATTERN)
+  return matched ? matched[1] : ''
+}
+
+async function checkinAccount(uid: string): Promise<CheckinResult> {
+  const cookieAsset = await queryAsset(cookieAssetAlias.get(uid))
+  if (!cookieAsset || cookieAsset.length == 0 || cookieAsset[0].length == 0) {
+    return { done: false, message: '' }
+  }
+  const cookie = JSON.parse(cookieAsset[0]) as Object
+  try {
+    let formhash = await queryCheckinFormhash(cookie)
+    if (formhash.length == 0) {
+      return { done: false, message: '' }
+    }
+    let html = await new request<string>(URL.CHECKIN_ACTION, URL.WEB_BASE)
+      .header('User-Agent', CHECKIN_UA)
+      .overrideCookie(cookie)
+      .timeout(8000)
+      .toText()
+      .post({ 'formhash': formhash, 'checkinsubmit': '1' })
+    if (html.includes('invalid_request')) {
+      // formhash 失效时重新取一次再试
+      formhash = await queryCheckinFormhash(cookie)
+      if (formhash.length == 0) {
+        return { done: false, message: '' }
+      }
+      html = await new request<string>(URL.CHECKIN_ACTION, URL.WEB_BASE)
+        .header('User-Agent', CHECKIN_UA)
+        .overrideCookie(cookie)
+        .timeout(8000)
+        .toText()
+        .post({ 'formhash': formhash, 'checkinsubmit': '1' })
+    }
+    const matched = html.match(CHECKIN_MESSAGE_PATTERN)
+    if (matched) {
+      const message = matched[1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim()
+      const done = message.includes('签到成功') || message.includes('已经签到过')
+      return { done, message }
+    }
+    return { done: false, message: '' }
+  } catch (e) {
+    return { done: false, message: '' }
   }
 }
-*/
+
+let dailySigning = false
+
+export async function dailySign() {
+  if (dailySigning) {
+    return
+  }
+  dailySigning = true
+  try {
+    const now = new Date()
+    const todayAtMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0)
+    const pendingUid: string[] = []
+    const accountName: Record<string, string> = {}
+    await PreferenceManager.readonly(conf => {
+      Object.keys(conf.account_list).forEach((uid: string) => {
+        const user = conf.account_list[uid]
+        if (user.lastSign == undefined || user.lastSign < todayAtMidnight.getTime()) {
+          pendingUid.push(uid)
+          accountName[uid] = user.name
+        }
+      })
+    })
+    for (let i = 0; i < pendingUid.length; i++) {
+      const uid = pendingUid[i]
+      const result = await checkinAccount(uid)
+      if (result.message.length > 0) {
+        promptAction.showToast({
+          message: `${accountName[uid]}: ${result.message}`,
+          duration: CHECKIN_TOAST_DURATION
+        })
+      }
+      if (result.done) {
+        await PreferenceManager.modify(conf => {
+          if (conf.account_list[uid] != undefined) {
+            conf.account_list[uid].lastSign = now.getTime()
+          }
+        })
+      }
+      if (i + 1 < pendingUid.length) {
+        await waitFor(CHECKIN_TOAST_INTERVAL)
+      }
+    }
+  } finally {
+    dailySigning = false
+  }
+}
