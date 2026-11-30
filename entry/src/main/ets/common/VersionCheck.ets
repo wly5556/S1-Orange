@@ -1,11 +1,13 @@
 import { common } from '@kit.AbilityKit'
 import { promptAction } from '@kit.ArkUI'
+import { util } from '@kit.ArkTS'
 import BuildProfile from 'BuildProfile'
 import request from '../api/request'
 import { APP_RELEASE_INFO, GITHUB_RELEASE_PAGE } from '../api/base'
 import { PreferenceManager } from '../config/UserConfig'
 import { UpdateCheckInterval } from '../config/v1/default'
 import { Event } from './Events'
+import { arrayToString } from './TextUtil'
 import { openInBrowser } from './WantUitl'
 
 export interface LatestVersionInfo {
@@ -49,6 +51,20 @@ export function parseLatestVersionInfo(body: string): LatestVersionInfo | null {
   }
 }
 
+interface GiteeFileResponse {
+  encoding?: string
+  content?: string
+}
+
+/** Gitee contents API 返回 JSON，文件正文在 content 字段里（base64） */
+function decodeGiteeFile(body: string): string {
+  const resp = JSON.parse(body) as GiteeFileResponse
+  if (resp.content == undefined || resp.content.length == 0) {
+    return ''
+  }
+  return arrayToString(new util.Base64Helper().decodeSync(resp.content))
+}
+
 export async function fetchLatestVersionInfo(): Promise<LatestVersionInfo | null> {
   try {
     const body = await new request<string>(APP_RELEASE_INFO, '')
@@ -56,7 +72,7 @@ export async function fetchLatestVersionInfo(): Promise<LatestVersionInfo | null
       .timeout(5000)
       .toText()
       .get()
-    return parseLatestVersionInfo(body)
+    return parseLatestVersionInfo(decodeGiteeFile(body))
   } catch (e) {
     console.error('VersionCheck fetchLatestVersionInfo error:', JSON.stringify(e))
     return null
