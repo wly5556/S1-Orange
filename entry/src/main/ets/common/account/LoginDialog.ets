@@ -38,6 +38,14 @@ export struct LoginDialog {
   @State safeQuestionText: string = '安全提问(未设置请忽略)'
   lastTriedUsername: string = ''
   lastTriedPassword: string = ''
+  onClose: () => void = () => {
+  }
+  private destroyed: boolean = false
+
+  aboutToDisappear(): void {
+    this.destroyed = true
+    this.onClose()
+  }
 
   readyToLogin() {
     return this.username.length > 0 && this.password.length > 0
@@ -115,6 +123,9 @@ export struct LoginDialog {
                 answer = this.safeQuestionAnswer
               }
               login(this.username, this.password, questionId, answer).then(v => {
+                if (this.destroyed) {
+                  return
+                }
                 if (v == LoginResult.SUCCEED) {
                   this.controller.close()
                 } else if (v == LoginResult.STRIKE) {
@@ -125,6 +136,12 @@ export struct LoginDialog {
                 this.lastTriedUsername = this.username
                 this.lastTriedPassword = this.password
                 this.username = this.lastTriedUsername // 触发readyToLogin的刷新
+                this.waitingLoginResult = false
+              }).catch(() => {
+                if (this.destroyed) {
+                  return
+                }
+                this.invalidLoginMessage = '登录失败，请检查网络或重新完成安全验证'
                 this.waitingLoginResult = false
               })
             })

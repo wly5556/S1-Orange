@@ -28,5 +28,6 @@ export enum PageNameEnum {
   WriteReplyPreview = "WriteReplyPreview",
   ForumDisplayPref = "ForumDisplayPref",
   CustomTheme = "CustomTheme",
-  ThreadRedirect = "ThreadRedirect"
+  ThreadRedirect = "ThreadRedirect",
+  AntiBotVerify = "AntiBotVerify"
 }

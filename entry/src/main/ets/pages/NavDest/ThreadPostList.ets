@@ -1107,9 +1107,11 @@ struct SinglePostPage {
     let postArray: PostViewModel[] = []
     const searchItems: PostSearchItem[] = []
     let rawPostList = v.data.list
-    if (rawPostList.length == 0 && this.pageToLoad > 1) {
+    if (rawPostList.length == 0) {
       this.loadingFinish()
-      this.emptyPages.add(this.pageToLoad)
+      if (this.pageToLoad > 1) {
+        this.emptyPages.add(this.pageToLoad)
+      }
       return
     }
     this.imgUrl = []
@@ -1207,10 +1209,14 @@ struct SinglePostPage {
   // v4 接口遇到被删除或审核中的楼层时会返回 503（仅登录态触发），游客态不受影响，因此先用游客态重试 v4，
   // 可一并拿到楼层号、评分列表、附件等信息；游客态也失败（如需要登录才能浏览的版块）时再用 v1 补齐楼层号
   requestFallback(): Promise<void> {
-    return new request<wrapper<PostListV4>>(URL.THREAD_POST_LIST_V4)
+    const req = new request<wrapper<PostListV4>>(URL.THREAD_POST_LIST_V4)
       .param('tid', this.pageParam.tid)
       .param('page', this.pageToLoad.toString())
-      .param('authorid', this.pageParam.authorid || '')
+    if (this.pageParam.authorid) {
+      req.param('authorid', this.pageParam.authorid)
+    }
+    return req
+      .noAntiBot()
       .withoutCookie()
       .cache((v): void => {
         if ((v.Variables.postlist ?? []).length > 0) {
@@ -1229,10 +1235,14 @@ struct SinglePostPage {
   }
 
   requestFallbackV1(): Promise<void> {
-    return new request<wrapper<PostList>>(URL.THREAD_POST_LIST)
+    const req = new request<wrapper<PostList>>(URL.THREAD_POST_LIST)
       .param('tid', this.pageParam.tid)
       .param('page', this.pageToLoad.toString())
-      .param('authorid', this.pageParam.authorid || '')
+    if (this.pageParam.authorid) {
+      req.param('authorid', this.pageParam.authorid)
+    }
+    return req
+      .noAntiBot()
       .get()
       .then((v): void => this.processFloorFallback(v))
       .catch((): void => {
@@ -1285,14 +1295,18 @@ struct SinglePostPage {
     this.loadingBegin()
 
     session.join(
-      (): Promise<wrapper<PostListV4>> =>
-      new request<wrapper<PostListV4>>(URL.THREAD_POST_LIST_V4)
-        .param('tid', this.pageParam.tid)
-        .param('page', this.pageToLoad.toString())
-        .param('authorid', this.pageParam.authorid || '')
-        .cache((v): void => this.processPostListV4(v), this.postDataSource.totalCount() > 0)
-        .clearCacheOn503()
-        .get())
+      (): Promise<wrapper<PostListV4>> => {
+        const req = new request<wrapper<PostListV4>>(URL.THREAD_POST_LIST_V4)
+          .param('tid', this.pageParam.tid)
+          .param('page', this.pageToLoad.toString())
+        if (this.pageParam.authorid) {
+          req.param('authorid', this.pageParam.authorid)
+        }
+        return req
+          .cache((v): void => this.processPostListV4(v), this.postDataSource.totalCount() > 0)
+          .clearCacheOn503()
+          .get()
+      })
       .then((v): void => this.processPostListV4(v))
       .catch(async (res: RequestError): Promise<void> => {
         if (res.type == 'Response') {

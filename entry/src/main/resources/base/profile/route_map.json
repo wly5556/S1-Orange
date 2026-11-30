@@ -134,6 +134,11 @@
       "name": "ThreadRedirect",
       "pageSourceFile": "src/main/ets/pages/NavDest/ThreadRedirect.ets",
       "buildFunction": "RegisterBuilder"
+    },
+    {
+      "name": "AntiBotVerify",
+      "pageSourceFile": "src/main/ets/pages/NavDest/AntiBotVerify.ets",
+      "buildFunction": "RegisterBuilder"
     }
   ]
 }

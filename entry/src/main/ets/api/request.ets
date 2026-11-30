@@ -1,6 +1,6 @@
 import { BusinessError } from '@kit.BasicServicesKit';
 import { rcp } from '@kit.RemoteCommunicationKit';
-import { URL } from './base';
+import { DomainRegex, URL } from './base';
 import { Queue, url } from '@kit.ArkTS';
 import Account, { Notice } from './model/account';
 import { promptAction } from '@kit.ArkUI';
@@ -9,6 +9,12 @@ import { getCache, putCache, removeCache } from '../common/dataStore/ApiCacheDat
 import { PreferenceManager } from '../config/UserConfig';
 import { accountInvalid } from '../common/account/AccountManager';
 import { PropKey } from '../common/Constants';
+import {
+  AntiBotSignal,
+  antiBotChallenge,
+  isAntiBotChallengeBody,
+  isAntiBotChallengeResponse
+} from '../common/antiBot/AntiBotChallenge';
 
 const waitQueue: Queue<VoidCallback> = new Queue
 
@@ -53,6 +59,11 @@ async function createSession(sessionConfig: rcp.SessionConfiguration) {
 
 export let userCookieString: string = ''
 
+export const BROWSER_USER_AGENT =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36'
+
+let requestUserAgent: string = BROWSER_USER_AGENT
+
 let userCookies: rcp.RequestCookies = {}
 let userFormHash: string = ''
 let userAppToken: string | undefined = undefined
@@ -91,6 +102,13 @@ function rejectByCache() {
 
 let forumMaintenanceDialogShown = false
 
+function showAntiBotRetryFailedToast() {
+  promptAction.showToast({
+    message: '安全验证未通过，请稍后重试',
+    duration: 3000
+  })
+}
+
 function showForumMaintenanceDialog(message: string) {
   if (forumMaintenanceDialogShown) {
     return
@@ -117,10 +135,14 @@ export default class request<T> {
   constructor(path: URL | string, base: URL | '' = URL.BASE) {
     this.base = base
     this.path = path
+    const headers: rcp.RequestHeaders = {}
+    if (requestUserAgent.length > 0) {
+      headers['user-agent'] = requestUserAgent
+    }
     this.sessionConfig = {
       baseAddress: base,
       cookies: userCookies,
-      headers: {},
+      headers,
       requestConfiguration: {
         transfer: {
           autoRedirect: true,
@@ -143,6 +165,16 @@ export default class request<T> {
   withoutCookie() {
     this.sessionConfig.cookies = undefined
     this.ignoreResponseCookie = true
+    return this
+  }
+
+  private antiBotEnabled: boolean = true
+
+  /**
+   * 辅助/兜底请求不弹安全验证页，避免主请求失败时反复弹出空验证。
+   */
+  noAntiBot() {
+    this.antiBotEnabled = false
     return this
   }
 
@@ -263,6 +295,67 @@ export default class request<T> {
     return `${this.base}${pathAndPayload}|${identity}|${userAppToken ?? ''}`
   }
 
+  private challengeTarget: string = ''
+
+  private fullUrl(path: string): string {
+    if (path.startsWith('http://') || path.startsWith('https://')) {
+      return path
+    }
+    return this.base + path
+  }
+
+  private isForumTarget(): boolean {
+    return DomainRegex.test(this.challengeTarget)
+  }
+
+  private async executeWithAntiBot(execute: () => Promise<T>): Promise<T> {
+    if (!this.antiBotEnabled) {
+      return execute()
+    }
+    let challengeRounds = 0
+    while (true) {
+      try {
+        return await execute()
+      } catch (error) {
+        if (!(error instanceof AntiBotSignal)) {
+          return Promise.reject(error)
+        }
+        if (challengeRounds >= 2) {
+          const err: reqError = {
+            type: 'Response',
+            data: error.response
+          }
+          showAntiBotRetryFailedToast()
+          return Promise.reject(err)
+        }
+        challengeRounds += 1
+        const cookieSnapshot = snapshotCookies()
+        await antiBotChallenge.wait(this.challengeTarget)
+        if (this.sessionConfig.headers) {
+          if (requestUserAgent.length > 0) {
+            this.sessionConfig.headers['user-agent'] = requestUserAgent
+          }
+          this.sessionConfig.headers['referer'] = URL.WEB_BASE
+          if (this.sessionConfig.headers['accept-language'] == undefined) {
+            this.sessionConfig.headers['accept-language'] = 'zh-CN,zh;q=0.9,en;q=0.8'
+          }
+        }
+        const changedCookies = changedCookiesSince(cookieSnapshot)
+        const existingCookies = this.sessionConfig.cookies
+        if (this.ignoreResponseCookie) {
+          const guestCookies = filterGuestCookies(userCookies)
+          this.sessionConfig.cookies = Object.keys(guestCookies).length > 0 ? guestCookies : undefined
+        } else if (this.cookieOverride && existingCookies) {
+          Object.keys(changedCookies).forEach(name => {
+            existingCookies[name] = changedCookies[name]
+          })
+        } else {
+          this.sessionConfig.cookies = userCookies
+        }
+      }
+    }
+  }
+
   private cacheKeyFor(pathAndPayload: string): string {
     const guestSuffix = this.sessionConfig.cookies === undefined ? '|guest' : ''
     return this.base + pathAndPayload + guestSuffix
@@ -275,6 +368,11 @@ export default class request<T> {
         if (resp === undefined) {
           throw new Error('network error')
         }
+        if (this.antiBotEnabled && this.isForumTarget() && isAntiBotChallengeResponse(resp)) {
+          console.error(`AntiBot challenge: ${this.path} status=${resp.statusCode}`)
+          reject(new AntiBotSignal(resp))
+          return
+        }
         this.responseCookie = resp.cookies
         this.updateCookie()
         if (resp.statusCode == 200) {
@@ -286,68 +384,80 @@ export default class request<T> {
             fulfill(text as T)
           } else if (resp.headers['content-type']?.includes('application/json') || this.respToJSON ||
             this.processDirtyJson) {
-            let data: T
-            if (this.processDirtyJson) {
-              const jsonRegex = /\{.*\}/s
-              const respString = resp.toString()
-              if (respString === null) {
-                const err: reqError = {
-                  type: 'Response',
-                  data: resp
+            try {
+              let data: T
+              if (this.processDirtyJson) {
+                const jsonRegex = /\{.*\}/s
+                const respString = resp.toString()
+                if (respString === null) {
+                  const err: reqError = {
+                    type: 'Response',
+                    data: resp
+                  }
+                  reject(err)
+                  return
                 }
-                reject(err)
-                return
-              }
-              const match = respString.match(jsonRegex)
-              if (match && match.length == 1) {
-                data = JSON.parse(match[0]) as T
+                const match = respString.match(jsonRegex)
+                if (match && match.length == 1) {
+                  data = JSON.parse(match[0]) as T
+                } else {
+                  const err: reqError = {
+                    type: 'Response',
+                    data: resp
+                  }
+                  reject(err)
+                  return
+                }
               } else {
-                const err: reqError = {
-                  type: 'Response',
-                  data: resp
-                }
-                reject(err)
-                return
+                data = resp.toJSON() as T
               }
-            } else {
-              data = resp.toJSON() as T
-            }
 
-            if (this.base == URL.BASE) {
-              const webApiData = data as wrapper<Account>
-              const maintenanceData = data as ForumMaintenanceResp
-              if (maintenanceData?.error && !webApiData?.Variables) {
-                showForumMaintenanceDialog(maintenanceData.error)
-                const err: reqError = {
-                  type: 'Response',
-                  data: resp
+              if (this.base == URL.BASE) {
+                const webApiData = data as wrapper<Account>
+                const maintenanceData = data as ForumMaintenanceResp
+                if (maintenanceData?.error && !webApiData?.Variables) {
+                  showForumMaintenanceDialog(maintenanceData.error)
+                  const err: reqError = {
+                    type: 'Response',
+                    data: resp
+                  }
+                  reject(err)
+                  return
                 }
-                reject(err)
-                return
-              }
-              if (webApiData?.Variables?.notice) {
-                setUserNotice(webApiData.Variables.notice)
-              }
-              if (webApiData?.Variables?.error) {
-                showForumMaintenanceDialog(webApiData.Variables.error)
-              }
-              PreferenceManager.readonly(conf => {
-                if (this.sessionConfig.cookies != undefined && webApiData?.Variables &&
-                  webApiData.Variables.member_uid != conf.user_uid) {
+                if (webApiData?.Variables?.notice) {
+                  setUserNotice(webApiData.Variables.notice)
+                }
+                if (webApiData?.Variables?.error) {
+                  showForumMaintenanceDialog(webApiData.Variables.error)
+                }
+                PreferenceManager.readonly(conf => {
+                  if (!this.ignoreResponseCookie && hasAuthCookie() && webApiData?.Variables &&
+                    webApiData.Variables.member_uid != conf.user_uid) {
+                    accountInvalid()
+                  }
+                })
+              } else if (this.base == URL.APP_BASE) {
+                const appApiData = data as wrapperApp<null>
+                if (appApiData?.code === 501) {
                   accountInvalid()
                 }
-              })
-            } else if (this.base == URL.APP_BASE) {
-              const appApiData = data as wrapperApp<null>
-              if (appApiData?.code === 501) {
-                accountInvalid()
+              }
+
+              if (this.cacheKey) {
+                putCache(this.cacheKey, data as Object)
+              }
+              fulfill(data)
+            } catch (parseError) {
+              if (this.antiBotEnabled && this.isForumTarget() && isAntiBotChallengeBody(resp)) {
+                reject(new AntiBotSignal(resp))
+              } else {
+                const err: reqError = {
+                  type: 'BusinessError',
+                  data: parseError as BusinessError
+                }
+                reject(err)
               }
             }
-
-            if (this.cacheKey) {
-              putCache(this.cacheKey, data as Object)
-            }
-            fulfill(data)
           } else {
             fulfill(resp.body as T)
           }
@@ -410,8 +520,10 @@ export default class request<T> {
     if (this.fromCacheOnly) {
       return rejectByCache()
     }
-    const execute = (): Promise<T> => this.executeWithCacheClear(
-      (): Promise<T> => this.wrapper((session: rcp.Session) => session.get(path)))
+    this.challengeTarget = this.fullUrl(path)
+    const execute = (): Promise<T> => this.executeWithAntiBot(
+      (): Promise<T> => this.executeWithCacheClear(
+        (): Promise<T> => this.wrapper((session: rcp.Session) => session.get(path))))
     return this.cacheCallback ? joinInFlight(this.dedupKey(path), execute) : execute()
   }
 
@@ -466,8 +578,10 @@ export default class request<T> {
     if (this.fromCacheOnly) {
       return rejectByCache()
     }
-    const execute = (): Promise<T> => this.executeWithCacheClear(
-      (): Promise<T> => this.wrapper((session: rcp.Session) => session.post(reqPath, payload)))
+    this.challengeTarget = this.fullUrl(reqPath)
+    const execute = (): Promise<T> => this.executeWithAntiBot(
+      (): Promise<T> => this.executeWithCacheClear(
+        (): Promise<T> => this.wrapper((session: rcp.Session) => session.post(reqPath, payload))))
     return this.cacheCallback ? joinInFlight(this.dedupKey(reqPath + payloadString), execute) : execute()
   }
 }
@@ -479,6 +593,51 @@ function setUserCookieString(cookie: rcp.RequestCookies) {
     .join('; ')
 }
 
+function hasAuthCookie(): boolean {
+  const names = Object.keys(userCookies)
+  for (let i = 0; i < names.length; i++) {
+    if (names[i] == 'auth' || names[i].endsWith('_auth')) {
+      return true
+    }
+  }
+  return false
+}
+
+function snapshotCookies(): Record<string, string> {
+  const snapshot: Record<string, string> = {}
+  Object.keys(userCookies).forEach(name => {
+    const value = userCookies[name]
+    if (value != undefined) {
+      snapshot[name] = value
+    }
+  })
+  return snapshot
+}
+
+function changedCookiesSince(snapshot: Record<string, string>): rcp.RequestCookies {
+  const changed: rcp.RequestCookies = {}
+  Object.keys(userCookies).forEach(name => {
+    const value = userCookies[name]
+    if (value != undefined && snapshot[name] !== value) {
+      changed[name] = value
+    }
+  })
+  return changed
+}
+
+function filterGuestCookies(cookies: rcp.RequestCookies): rcp.RequestCookies {
+  const filtered: rcp.RequestCookies = {}
+  Object.keys(cookies).forEach(name => {
+    if (!isDiscuzAuthCookie(name)) {
+      const value = cookies[name]
+      if (value != undefined) {
+        filtered[name] = value
+      }
+    }
+  })
+  return filtered
+}
+
 export function clearUserCookie() {
   userCookies = {}
 }
@@ -486,6 +645,54 @@ export function clearUserCookie() {
 export function setUserCookie(cookie: object) {
   userCookies = cookie as rcp.RequestCookies
   setUserCookieString(userCookies)
+}
+
+export function getUserCookies(): rcp.RequestCookies {
+  return userCookies
+}
+
+function isDiscuzAuthCookie(name: string): boolean {
+  if (name == 'PHPSESSID' || name == 'auth' || name == 'saltkey' || name == 'cookietime') {
+    return true
+  }
+  return name.endsWith('_auth') || name.endsWith('_saltkey') || name.endsWith('_sid') ||
+    name.endsWith('_lastvisit') || name.endsWith('_lastact') || name.endsWith('_lastcheck') ||
+    name.endsWith('_cookietime')
+}
+
+export function mergeUserCookies(extra: Record<string, string>) {
+  Object.keys(extra).forEach(name => {
+    const value = extra[name]
+    if (value != undefined) {
+      userCookies[name] = value
+    }
+  })
+  setUserCookieString(userCookies)
+}
+
+/**
+ * 只合并验证过程产生的 Cookie，保留 App 已有的登录态 Cookie。
+ * 验证页可能以游客身份加载，直接覆盖 PHPSESSID/auth 会导致账号被登出。
+ */
+export function mergeAntiBotCookies(extra: Record<string, string>) {
+  Object.keys(extra).forEach(name => {
+    if (isDiscuzAuthCookie(name)) {
+      return
+    }
+    const value = extra[name]
+    if (value != undefined) {
+      userCookies[name] = value
+    }
+  })
+  setUserCookieString(userCookies)
+}
+
+export function setRequestUserAgent(agent: string) {
+  requestUserAgent = agent
+}
+
+export function getRequestUserAgent(): string {
+  return requestUserAgent
 }
 
 export function setFormHash(formhash: string) {

@@ -43,6 +43,8 @@ import { promptAction } from '@kit.ArkUI'
 import { PostSignature } from '../../common/PostSignature'
 import { checkVersionOnStartup } from '../../common/VersionCheck'
 import { FontSizeSetup } from '../../common/fontSize/FontSizeEnum'
+import { antiBotChallenge } from '../../common/antiBot/AntiBotChallenge'
+import { pushPage } from '../SingletonPage'
 
 enum NavigationProvider {
   ForumGroupView = 'ForumGroupView',
@@ -118,6 +120,7 @@ struct NavigationPage {
     ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET
   @StorageProp(PropKey.windowIsLandscape) @Watch('onOrientationChange') windowIsLandscape: boolean = false
   @StorageProp(SafeArea.top) topRectHeight: number = 0
+  private loginDialogOpen: boolean = false
   loginDialog: CustomDialogController = new CustomDialogController({
     autoCancel: false,
     alignment: DialogAlignment.Top,
@@ -125,7 +128,11 @@ struct NavigationPage {
       dx: 0,
       dy: 72
     },
-    builder: LoginDialog(),
+    builder: LoginDialog({
+      onClose: () => {
+        this.loginDialogOpen = false
+      }
+    }),
   })
   gotoThreadDialog: CustomDialogController = new CustomDialogController({
     builder: GotoThreadDialog({ getPathStack: () => this.pathStack }),
@@ -205,6 +212,7 @@ struct NavigationPage {
       checkVersionOnStartup(this.context)
     })
     this.context.eventHub.on(Event.OpenLoginDialog, () => {
+      this.loginDialogOpen = true
       this.loginDialog.open()
     })
     this.context.eventHub.on(Event.OpenGotoThreadDialog, () => {
@@ -223,6 +231,29 @@ struct NavigationPage {
     this.context.eventHub.on(Event.WantWithUri, (uri: string) => {
       openS1LinkLike(uri, this.pathStack, this.context, '', undefined, false)
     })
+    antiBotChallenge.setHandler(() => {
+      setTimeout((): void => {
+        if (this.loginDialogOpen) {
+          this.loginDialogOpen = false
+          try {
+            this.loginDialog.close()
+          } catch (error) {
+          }
+        }
+        this.openAntiBotVerify()
+      }, 0)
+    })
+  }
+
+  openAntiBotVerify(): void {
+    if (!antiBotChallenge.isActive()) {
+      return
+    }
+    const names = this.pathStack.getAllPathName()
+    if (names.length > 0 && names[names.length - 1] == PageNameEnum.AntiBotVerify) {
+      return
+    }
+    pushPage(this.pathStack, PageNameEnum.AntiBotVerify)
   }
 
   build() {

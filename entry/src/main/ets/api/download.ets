@@ -2,7 +2,7 @@ import { common } from '@kit.AbilityKit'
 import { fileUri, fileIo as fs, picker } from '@kit.CoreFileKit'
 import { promptAction } from '@kit.ArkUI'
 import { BusinessError, request } from '@kit.BasicServicesKit'
-import { userCookieString } from './request'
+import { getRequestUserAgent, userCookieString } from './request'
 import { URL } from './base'
 
 export async function DownloadFile(context: common.UIAbilityContext, filename: string, url: string) {
@@ -10,6 +10,7 @@ export async function DownloadFile(context: common.UIAbilityContext, filename: s
   if (await fs.access(sandboxPath)) {
     await fs.unlink(sandboxPath)
   }
+  const userAgent = getRequestUserAgent()
   const config: request.DownloadConfig = {
     background: true,
     title: filename,
@@ -18,7 +19,7 @@ export async function DownloadFile(context: common.UIAbilityContext, filename: s
     header: {
       'cookie': userCookieString,
       'referer': URL.WEB_BASE,
-      'user-agent': 'libcurl-agent/1.0'
+      'user-agent': userAgent.length > 0 ? userAgent : 'libcurl-agent/1.0'
     }
   }
   request.downloadFile(context, config).then((task: request.DownloadTask) => {
