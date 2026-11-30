@@ -140,6 +140,8 @@ interface MarkdownListMatch {
 
 interface MarkdownTableResult {
   root: UIRootNode
+  /** 行列数超出表头的单元格文本，需要放回正文 */
+  overflow: string[]
   nextIndex: number
 }
 
@@ -298,6 +300,10 @@ export class MarkdownParser extends ContentParser {
           flushParagraph()
           const table = this.parseTable(lines, index, colCount)
           roots.push(table.root)
+          if (table.overflow.length > 0) {
+            // 超出列数的单元格不属于表格，按作者本意放回正文
+            roots.push(this.makeRoot(UINodeName.Text, this.parseInline(table.overflow.join('\n'), {})))
+          }
           index = table.nextIndex
           continue
         }
@@ -314,6 +320,7 @@ export class MarkdownParser extends ContentParser {
   /** 解析 GFM 表格块：lines[headerIndex] 为表头，headerIndex+1 为分隔行，其后连续 body 行 */
   private parseTable(lines: string[], headerIndex: number, colCount: number): MarkdownTableResult {
     const rows: GeneralNode[] = [this.makeTableRow(splitTableRow(lines[headerIndex]), colCount)]
+    const overflow: string[] = []
     let index = headerIndex + 2
     while (index < lines.length) {
       const line = lines[index]
@@ -321,11 +328,18 @@ export class MarkdownParser extends ContentParser {
         TABLE_ROW_BREAK.test(line) || this.matchListItem(line) !== undefined) {
         break
       }
-      rows.push(this.makeTableRow(splitTableRow(line), colCount))
+      const cells = splitTableRow(line)
+      rows.push(this.makeTableRow(cells, colCount))
+      for (let i = colCount; i < cells.length; i++) {
+        if (cells[i].length > 0) {
+          overflow.push(cells[i])
+        }
+      }
       index++
     }
     return {
       root: this.makeRoot(UINodeName.Table, rows),
+      overflow,
       nextIndex: index
     }
   }
@@ -777,6 +791,69 @@ export function tryParseMarkdown(rootList: UIRootNode[], plaintextPost: string):
   return convertMarkdownRoots(rootList)
 }
 
+const INLINE_PLACEHOLDER_OPEN = '\uE000'
+const INLINE_PLACEHOLDER_CLOSE = '\uE001'
+
+/** 内联节点的占位符：让它随 markdown 文本一起流过解析器，解析后再还原成原节点 */
+function inlinePlaceholder(index: number): string {
+  return INLINE_PLACEHOLDER_OPEN + index.toString(36) + INLINE_PLACEHOLDER_CLOSE
+}
+
+function placeholderTextPiece(source: GeneralNode, text: string): GeneralNode {
+  const node = cloneGeneralNode(source)
+  node.content = text
+  return node
+}
+
+/** 把 Text 节点里的占位符替换回原始内联节点，必要时把该 Text 拆成多段 */
+function splitPlaceholderText(node: GeneralNode, originals: GeneralNode[], out: GeneralNode[]): void {
+  const content = node.content
+  let cursor = 0
+  while (cursor < content.length) {
+    const open = content.indexOf(INLINE_PLACEHOLDER_OPEN, cursor)
+    if (open < 0) {
+      break
+    }
+    const close = content.indexOf(INLINE_PLACEHOLDER_CLOSE, open + 1)
+    if (close < 0) {
+      break
+    }
+    if (open > cursor) {
+      out.push(placeholderTextPiece(node, content.slice(cursor, open)))
+    }
+    const index = parseInt(content.slice(open + 1, close), 36)
+    if (isNaN(index) || index < 0 || index >= originals.length) {
+      out.push(placeholderTextPiece(node, content.slice(open, close + 1)))
+    } else {
+      out.push(cloneGeneralNode(originals[index]))
+    }
+    cursor = close + 1
+  }
+  if (cursor < content.length) {
+    out.push(placeholderTextPiece(node, content.slice(cursor)))
+  }
+}
+
+function restoreInlineNodes(nodes: GeneralNode[], originals: GeneralNode[]): GeneralNode[] {
+  const result: GeneralNode[] = []
+  for (const node of nodes) {
+    if (node.nestedRootNode) {
+      for (const root of node.nestedRootNode) {
+        root.block = restoreInlineNodes(root.block, originals)
+      }
+    }
+    if (node.nestedGeneralNode) {
+      node.nestedGeneralNode = restoreInlineNodes(node.nestedGeneralNode, originals)
+    }
+    if (node.name != UINodeName.Text || !node.content.includes(INLINE_PLACEHOLDER_OPEN)) {
+      result.push(node)
+      continue
+    }
+    splitPlaceholderText(node, originals, result)
+  }
+  return result
+}
+
 /** 克隆节点，并对其中的 nestedRootNode（引用块）递归做 markdown 解析 */
 function cloneNodeWithMarkdownRoots(node: GeneralNode): GeneralNode {
   const cloned = new GeneralNode(node.name, node.content, node.attribute)
@@ -823,6 +900,7 @@ function convertMarkdownRoots(rootList: UIRootNode[]): UIRootNode[] {
       continue
     }
     const markdownParts: string[] = []
+    const inlineNodes: GeneralNode[] = []
     const flushBlocksIntoResult = (blocks: GeneralNode[]): void => {
       if (result.length == 0 || result[result.length - 1].type !== UINodeName.Text) {
         result.push({
@@ -838,6 +916,10 @@ function convertMarkdownRoots(rootList: UIRootNode[]): UIRootNode[] {
         return
       }
       const mdRootList = markdownParser.convert(markdownParts.splice(0, markdownParts.length).join(''))
+      for (const mdRoot of mdRootList) {
+        mdRoot.block = restoreInlineNodes(mdRoot.block, inlineNodes)
+      }
+      inlineNodes.splice(0, inlineNodes.length)
       let i = 0
       for (; i < mdRootList.length; i++) {
         if (mdRootList[i].type != UINodeName.Text) {
@@ -848,15 +930,32 @@ function convertMarkdownRoots(rootList: UIRootNode[]): UIRootNode[] {
       result.push(...mdRootList.slice(i))
     }
 
+    let lastIsInline = false
     for (const node of root.block) {
       if (isUnstyledTextNode(node)) {
         markdownParts.push(node.content)
+        lastIsInline = false
       } else if (node.name == UINodeName.Br) {
         // Br 并入 markdown 流：多行结构（跨行引用、表格、围栏代码）才能被解析
+        if (lastIsInline) {
+          // 内联节点两侧原本各处于一段独立的 markdown 文本，空行会多解析出一个换行；
+          // 这里补齐该换行，保持与改动前一致的段间距
+          markdownParts.push('\n')
+        }
         markdownParts.push('\n')
+        lastIsInline = false
       } else {
-        convertMarkdownParts()
-        flushBlocksIntoResult([cloneGeneralNode(node)])
+        // 链接、粗体、斜体、表情等内联节点用占位符并入流：既不会截断表格等跨行结构，
+        // 解析后又能还原成原节点，渲染效果与改动前一致
+        if (markdownParts.length > 0) {
+          const last = markdownParts[markdownParts.length - 1]
+          if (last.length > 0 && last[last.length - 1] == '\n') {
+            markdownParts.push('\n')
+          }
+        }
+        markdownParts.push(inlinePlaceholder(inlineNodes.length))
+        inlineNodes.push(node)
+        lastIsInline = true
       }
     }
     convertMarkdownParts()
