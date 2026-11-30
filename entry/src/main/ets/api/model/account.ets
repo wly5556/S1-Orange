@@ -1,4 +1,5 @@
 export default interface Account {
+  cookiepre?: string;
   member_uid: string;
   member_username: string;
   readaccess: string;

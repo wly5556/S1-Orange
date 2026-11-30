@@ -19,6 +19,7 @@ import { loadPostLocationData } from '../common/dataStore/PostLocationData';
 import { loadImageSizeData } from '../common/dataStore/ImageSizeData';
 import { flushAllPersistMaps } from '../common/dataStore/PersistMap';
 import { ShowSystemBars, HideSystemBars } from '../common/theme/SetStatusBarColor';
+import { wafCookieStore } from '../common/net/WafCookieStore';
 
 export default class EntryAbility extends UIAbility {
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
@@ -28,6 +29,7 @@ export default class EntryAbility extends UIAbility {
     CacheDbInit(this.context)
     SmilyImageCacheInit(this.context)
     initAccountManager()
+    wafCookieStore.init(this.context)
     initJsonStorage(this.context.filesDir)
     loadUserTags()
     loadPostLocationData()

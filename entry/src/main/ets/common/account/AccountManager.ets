@@ -163,6 +163,18 @@ async function handleLoginResponse(v: wrapper<LoginResponse>, cookie: string) {
   return LoginResult.INVALID
 }
 
+/** 人机验证刷新后的整组 cookie 写回当前账号资产 */
+export async function persistCurrentCookie(cookie: object) {
+  let uid: string = ''
+  await PreferenceManager.readonly(conf => {
+    uid = conf.user_uid
+  })
+  if (uid.length == 0) {
+    return
+  }
+  await createOrUpdateAsset(cookieAssetAlias.get(uid), JSON.stringify(cookie))
+}
+
 function clearAccountState() {
   clearUserCookie()
   clearFormHash()
@@ -281,7 +293,6 @@ const CHECKIN_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36
 const CHECKIN_FORMHASH_PATTERN = /name="formhash" value="([^"]+)"/
 const CHECKIN_MESSAGE_PATTERN = /muanyun-053-message-text">([\s\S]*?)<\/div>/
 const CHECKIN_TOAST_DURATION = 2500
-const CHECKIN_TOAST_INTERVAL = 2600
 
 interface CheckinResult {
   done: boolean
@@ -351,36 +362,34 @@ export async function dailySign() {
   try {
     const now = new Date()
     const todayAtMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0)
-    const pendingUid: string[] = []
-    const accountName: Record<string, string> = {}
+    let uid: string = ''
+    let accountName: string = ''
+    let signedToday: boolean = true
     await PreferenceManager.readonly(conf => {
-      Object.keys(conf.account_list).forEach((uid: string) => {
-        const user = conf.account_list[uid]
-        if (user.lastSign == undefined || user.lastSign < todayAtMidnight.getTime()) {
-          pendingUid.push(uid)
-          accountName[uid] = user.name
+      uid = conf.user_uid
+      const user = conf.account_list[uid]
+      if (user == undefined) {
+        return
+      }
+      accountName = user.name
+      signedToday = user.lastSign != undefined && user.lastSign >= todayAtMidnight.getTime()
+    })
+    if (uid.length == 0 || signedToday) {
+      return
+    }
+    const result = await checkinAccount(uid)
+    if (result.message.length > 0) {
+      promptAction.showToast({
+        message: `${accountName}: ${result.message}`,
+        duration: CHECKIN_TOAST_DURATION
+      })
+    }
+    if (result.done) {
+      await PreferenceManager.modify(conf => {
+        if (conf.account_list[uid] != undefined) {
+          conf.account_list[uid].lastSign = now.getTime()
         }
       })
-    })
-    for (let i = 0; i < pendingUid.length; i++) {
-      const uid = pendingUid[i]
-      const result = await checkinAccount(uid)
-      if (result.message.length > 0) {
-        promptAction.showToast({
-          message: `${accountName[uid]}: ${result.message}`,
-          duration: CHECKIN_TOAST_DURATION
-        })
-      }
-      if (result.done) {
-        await PreferenceManager.modify(conf => {
-          if (conf.account_list[uid] != undefined) {
-            conf.account_list[uid].lastSign = now.getTime()
-          }
-        })
-      }
-      if (i + 1 < pendingUid.length) {
-        await waitFor(CHECKIN_TOAST_INTERVAL)
-      }
     }
   } finally {
     dailySigning = false

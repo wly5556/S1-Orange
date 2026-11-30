@@ -224,8 +224,9 @@ export async function requestRating(pid: string, tid: string, force = false,
     .param('tid', tid)
     .toText()
     .cache((v): void => {
-      if (onCached) {
-        onCached(parseRating(v))
+      const preview = parseRating(v)
+      if (onCached && preview.userCount > 0) {
+        onCached(preview)
       }
     }, force)
     .get()

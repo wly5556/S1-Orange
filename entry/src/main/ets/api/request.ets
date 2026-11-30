@@ -9,6 +9,8 @@ import { getCache, putCache, removeCache } from '../common/dataStore/ApiCacheDat
 import { PreferenceManager } from '../config/UserConfig';
 import { accountInvalid } from '../common/account/AccountManager';
 import { PropKey } from '../common/Constants';
+import { wafCookieStore } from '../common/net/WafCookieStore';
+import { WAF_ACCEPT_LANGUAGE, wafGate } from '../common/net/WafGate';
 
 const waitQueue: Queue<VoidCallback> = new Queue
 
@@ -58,7 +60,7 @@ let userFormHash: string = ''
 let userAppToken: string | undefined = undefined
 
 interface reqError {
-  type: 'Response' | 'BusinessError' | 'FromCacheOnly',
+  type: 'Response' | 'BusinessError' | 'FromCacheOnly' | 'Challenge',
   data: rcp.Response | BusinessError | null
 }
 
@@ -74,6 +76,12 @@ interface businessError extends reqError {
 
 interface fromCacheError extends reqError {
   type: 'FromCacheOnly',
+  data: null
+}
+
+/** 命中 WAF 人机验证（阿里云 ESA 滑块页），已尝试自动验证仍无法放行 */
+interface challengeError extends reqError {
+  type: 'Challenge',
   data: null
 }
 
@@ -105,7 +113,7 @@ function showForumMaintenanceDialog(message: string) {
   })
 }
 
-export type RequestError = respError | businessError
+export type RequestError = respError | businessError | challengeError
 
 export default class request<T> {
   private base: string
@@ -120,7 +128,9 @@ export default class request<T> {
     this.sessionConfig = {
       baseAddress: base,
       cookies: userCookies,
-      headers: {},
+      headers: {
+        'accept-language': WAF_ACCEPT_LANGUAGE
+      },
       requestConfiguration: {
         transfer: {
           autoRedirect: true,
@@ -132,17 +142,111 @@ export default class request<T> {
     }
   }
 
+  /**
+   * 按请求身份组合 cookie：游客 cookie 打底，请求自带的账号 cookie 覆盖。
+   * withoutCookie 的请求只带游客 cookie，不会混入任何账号登录态。
+   */
+  private composeCookies(): void {
+    const guest = wafCookieStore.guestHeader()
+    // 普通请求用最新的账号 cookie：请求实例可能创建于验证之前，session 里的是旧快照
+    const current: rcp.RequestCookies | undefined =
+      (this.cookieOverride || this.guestOnly) ? this.sessionConfig.cookies : userCookies
+    if (current == undefined) {
+      if (Object.keys(guest).length > 0) {
+        this.sessionConfig.cookies = guest
+      }
+      return
+    }
+    const merged: rcp.RequestCookies = {}
+    Object.keys(guest).forEach((name: string) => {
+      merged[name] = guest[name]
+    })
+    Object.keys(current).forEach((name: string) => {
+      const value = current[name]
+      if (value != undefined) {
+        merged[name] = value
+      }
+    })
+    this.sessionConfig.cookies = merged
+  }
+
+  private absoluteUrl(): string {
+    const path = this.addParams(this.path)
+    if (path.startsWith('http')) {
+      return path
+    }
+    return `${this.base}${path}`
+  }
+
+  private headerText(resp: rcp.Response, name: string): string {
+    const raw: string | string[] | undefined = resp.headers[name]
+    if (raw == undefined) {
+      return ''
+    }
+    return typeof raw === 'string' ? raw : raw.join(',')
+  }
+
+  private isChallengeResponse(resp: rcp.Response): boolean {
+    return this.headerText(resp, 'x-tengine-error').toLowerCase().includes('http_security_level')
+  }
+
+  /**
+   * 执行一次请求；命中挑战时等待（或触发）人机验证，成功后再重试。
+   */
+  private attempt(issue: () => Promise<T>): Promise<T> {
+    this.composeCookies()
+    return issue().catch((err: RequestError): Promise<T> => {
+      if (err == undefined || err.type != 'Challenge') {
+        return Promise.reject(err)
+      }
+      return wafGate.ensureVerified().then((verified: boolean): Promise<T> => {
+        if (!verified) {
+          return Promise.reject(err)
+        }
+        return this.retryIssue(issue, 1)
+      })
+    })
+  }
+
+  private retryIssue(issue: () => Promise<T>, round: number): Promise<T> {
+    this.composeCookies()
+    return issue().catch((retryErr: RequestError): Promise<T> => {
+      if (retryErr == undefined || retryErr.type != 'Challenge') {
+        return Promise.reject(retryErr)
+      }
+      if (round >= 5) {
+        return Promise.reject(retryErr)
+      }
+      const delay = round == 1 ? 800 : (round == 2 ? 1500 : (round == 3 ? 3000 : 4000))
+      return new Promise<T>((resolve: (value: T) => void, reject: (reason: Object) => void) => {
+        setTimeout(() => {
+          this.retryIssue(issue, round + 1).then(resolve).catch(reject)
+        }, delay)
+      })
+    })
+  }
+
   timeout(ms: number) {
     this.sessionConfig.requestConfiguration!.transfer!.timeout!.connectMs = ms
     return this
   }
 
+  header(key: string, value: string) {
+    if (this.sessionConfig.headers == undefined) {
+      this.sessionConfig.headers = {}
+    }
+    this.sessionConfig.headers[key] = value
+    return this
+  }
+
   private cookieOverride = false
   private ignoreResponseCookie = false
+  private guestOnly = false
 
   withoutCookie() {
     this.sessionConfig.cookies = undefined
     this.ignoreResponseCookie = true
+    this.guestOnly = true
     return this
   }
 
@@ -259,12 +363,12 @@ export default class request<T> {
   }
 
   private dedupKey(pathAndPayload: string): string {
-    const identity = this.sessionConfig.cookies === undefined ? 'guest' : userCookieString
+    const identity = this.guestOnly ? 'guest' : userCookieString
     return `${this.base}${pathAndPayload}|${identity}|${userAppToken ?? ''}`
   }
 
   private cacheKeyFor(pathAndPayload: string): string {
-    const guestSuffix = this.sessionConfig.cookies === undefined ? '|guest' : ''
+    const guestSuffix = this.guestOnly ? '|guest' : ''
     return this.base + pathAndPayload + guestSuffix
   }
 
@@ -277,6 +381,15 @@ export default class request<T> {
         }
         this.responseCookie = resp.cookies
         this.updateCookie()
+        wafCookieStore.capture(resp.cookies)
+        if (this.isChallengeResponse(resp)) {
+          const challengeErr: challengeError = {
+            type: 'Challenge',
+            data: null
+          }
+          reject(challengeErr)
+          return
+        }
         if (resp.statusCode == 200) {
           if (this.respToText) {
             const text = resp.toString()
@@ -316,6 +429,7 @@ export default class request<T> {
             if (this.base == URL.BASE) {
               const webApiData = data as wrapper<Account>
               const maintenanceData = data as ForumMaintenanceResp
+              wafCookieStore.setCookiePrefix(webApiData?.Variables?.cookiepre)
               if (maintenanceData?.error && !webApiData?.Variables) {
                 showForumMaintenanceDialog(maintenanceData.error)
                 const err: reqError = {
@@ -332,14 +446,14 @@ export default class request<T> {
                 showForumMaintenanceDialog(webApiData.Variables.error)
               }
               PreferenceManager.readonly(conf => {
-                if (this.sessionConfig.cookies != undefined && webApiData?.Variables &&
+                if (!this.guestOnly && this.sessionConfig.cookies != undefined && webApiData?.Variables &&
                   webApiData.Variables.member_uid != conf.user_uid) {
                   accountInvalid()
                 }
               })
             } else if (this.base == URL.APP_BASE) {
               const appApiData = data as wrapperApp<null>
-              if (appApiData?.code === 501) {
+              if (!this.guestOnly && appApiData?.code === 501) {
                 accountInvalid()
               }
             }
@@ -411,7 +525,9 @@ export default class request<T> {
       return rejectByCache()
     }
     const execute = (): Promise<T> => this.executeWithCacheClear(
-      (): Promise<T> => this.wrapper((session: rcp.Session) => session.get(path)))
+      (): Promise<T> => this.attempt(
+        (): Promise<T> => this.wrapper((session: rcp.Session) => session.get(path)))
+    )
     return this.cacheCallback ? joinInFlight(this.dedupKey(path), execute) : execute()
   }
 
@@ -467,7 +583,9 @@ export default class request<T> {
       return rejectByCache()
     }
     const execute = (): Promise<T> => this.executeWithCacheClear(
-      (): Promise<T> => this.wrapper((session: rcp.Session) => session.post(reqPath, payload)))
+      (): Promise<T> => this.attempt(
+        (): Promise<T> => this.wrapper((session: rcp.Session) => session.post(reqPath, payload)))
+    )
     return this.cacheCallback ? joinInFlight(this.dedupKey(reqPath + payloadString), execute) : execute()
   }
 }
@@ -485,6 +603,7 @@ export function clearUserCookie() {
 
 export function setUserCookie(cookie: object) {
   userCookies = cookie as rcp.RequestCookies
+  wafCookieStore.observeNames(Object.keys(userCookies))
   setUserCookieString(userCookies)
 }
 
