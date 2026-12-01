@@ -1225,8 +1225,10 @@ function TextContentBuilder(node: GeneralNode, index: number, onLinkClick: (href
   adjustColorForDarkMode: boolean = false, contentTextColor: ResourceColor = $r('sys.color.font_primary'),
   ignorePostColor: boolean = false) {
   if (node.name == UINodeName.Text) {
+    // 背景色只能直连：走 attributeModifier 时重渲染会进 ArkTextBackGroundStyle.isEqual，读 radius.topLeft 崩溃
     if (node.styleControl.href) {
       Span(node.content)
+        .textBackgroundStyle({ color: node.styleControl.backgroundColor ?? Color.Transparent })
         .attributeModifier(new applyTextStyle(node.styleControl, fontSize, fontSizeOverride, fontEmphasizeColor,
           adjustColorForDarkMode, contentTextColor, ignorePostColor))
         .onClick(() => {
@@ -1234,6 +1236,7 @@ function TextContentBuilder(node: GeneralNode, index: number, onLinkClick: (href
         })
     } else {
       Span(node.content)
+        .textBackgroundStyle({ color: node.styleControl.backgroundColor ?? Color.Transparent })
         .attributeModifier(new applyTextStyle(node.styleControl, fontSize, fontSizeOverride, fontEmphasizeColor,
           adjustColorForDarkMode, contentTextColor, ignorePostColor))
     }
@@ -1268,9 +1271,9 @@ export class applyTextStyle implements AttributeModifier<SpanAttribute> {
     this.ignorePostColor = ignorePostColor
   }
 
-  private resolveBackgroundColor(): ResourceColor | undefined {
-    return this.style.backgroundColor
-  }
+  // private resolveBackgroundColor(): ResourceColor | undefined {
+  //   return this.style.backgroundColor
+  // }
 
   private resolveTextColor(): ResourceColor | undefined {
     if (this.style.color != undefined) {
@@ -1293,7 +1296,7 @@ export class applyTextStyle implements AttributeModifier<SpanAttribute> {
   applyNormalAttribute(instance: SpanAttribute): void {
     const style = this.style
     const color = this.resolveTextColor()
-    const backgroundColor = this.resolveBackgroundColor()
+    // const backgroundColor = this.resolveBackgroundColor()
     if (style.weight) {
       instance.fontWeight(style.weight)
     }
@@ -1318,11 +1321,11 @@ export class applyTextStyle implements AttributeModifier<SpanAttribute> {
         color: color || this.emphasizeColor
       })
     } // TODO: API20 新增文本装饰线样式，支持对文本设置删除线和下划线。（但是需要属性字符串而不是span作为组件，先挂着） https://developer.huawei.com/consumer/cn/doc/harmonyos-references/ts-universal-styled-string#constructor20
-    if (backgroundColor) {
-      instance.textBackgroundStyle({
-        color: backgroundColor
-      })
-    }
+    // if (backgroundColor) {
+    //   instance.textBackgroundStyle({
+    //     color: backgroundColor
+    //   })
+    // }
     let fontSize: number
     switch (style.fontSize) {
       case 1:
