@@ -4,8 +4,7 @@ import { common } from '@kit.AbilityKit'
 
 export const WAF_ACCEPT_LANGUAGE = 'zh-CN,zh;q=0.9,en;q=0.8'
 
-/** 验证时打开的页面：登录态下会自动跳到自己的人主页 */
-export const WAF_PROFILE_URL = 'https://stage1st.com/2b/home.php?mod=space&do=profile'
+export const WAF_VERIFY_URL = 'https://stage1st.com/2b/static/image/smiley/face2017/184.png'
 
 /** 每日验证次数统计，以每天凌晨 4:00 为分界 */
 class WafVerifyStats {
@@ -98,7 +97,8 @@ class WafGate {
     this.pending = new Promise<boolean>((resolve: (success: boolean) => void) => {
       this.resolver = resolve
       this.timer = setTimeout(() => this.finish(false), VERIFY_TIMEOUT_MS)
-      AppStorage.setOrCreate<string>(PropKey.wafVerifyUrl, WAF_PROFILE_URL)
+      // 带随机参数，避免 WebView 命中缓存后不再发起请求、拿不到新的验证结果
+      AppStorage.setOrCreate<string>(PropKey.wafVerifyUrl, `${WAF_VERIFY_URL}?_=${Date.now()}`)
     })
     return this.pending
   }
