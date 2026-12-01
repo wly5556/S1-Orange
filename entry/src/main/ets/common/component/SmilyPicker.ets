@@ -271,5 +271,6 @@ function extractSmiliesArray(input: string, smilies: Record<string, SmiliesInfo>
 
 function getSmilyUrl(smily: Smily, group: SmilyGroup) {
   const path = smily.path ? smily.path : group.path
-  return URL.SMILY_HOST_A + path + '/' + smily.filename
+  // SMILY_HOST_A DNS -> 127.0.0.1
+  return URL.SMILY_HOST_B + 'smiley/' + path + '/' + smily.filename
 }

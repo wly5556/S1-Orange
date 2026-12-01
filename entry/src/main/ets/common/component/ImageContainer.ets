@@ -1,11 +1,10 @@
 import { DownsampleStrategy, ImageKnife, ImageKnifeComponent, ImageKnifeRequest } from '@ohos/imageknife'
-import { DomainRegex } from '../../api/base'
-import { userCookieString } from '../../api/request'
 import { openInBrowser } from '../WantUitl'
 import { common } from '@kit.AbilityKit'
 import { PreferenceState } from '../../pages/NavProvider/NavigationPage'
 import { FontSizeEnum } from '../fontSize/FontSizeEnum'
 import { markImageViewerTransitionFromClick } from './ImageViewer'
+import { imageRequestHeaders } from '../net/ImageHeader'
 import { rcp } from '@kit.RemoteCommunicationKit'
 import { BusinessError } from '@kit.BasicServicesKit'
 import { queryImageHash, queryImageSize, reportImageHash, reportImageSize } from '../dataStore/ImageSizeData'
@@ -253,18 +252,14 @@ export struct ImageContainer {
       if (this.imageUrl && !this.loadFailed) {
         ImageKnifeComponent({
           imageKnifeOption: {
-            headerOption: [{
-              key: 'cookie',
-              value: DomainRegex.test(this.imageUrl) ? userCookieString : ''
-            }, {
-              key: 'user-agent',
-              value: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36'
-            }],
+            headerOption: imageRequestHeaders(this.imageUrl),
             loadSrc: encodeURI(this.imageUrl),
             customGetImage: this.retry >= NO_PROXY_FROM_RETRY ? customGetImageNoProxy : undefined,
             objectFit: ImageFit.Contain,
             onLoadListener: {
               onLoadFailed: (err) => {
+                // 被 WAF 拦下时返回的是 200 + 挑战页，会被当成图片落盘；不删掉的话每次重试都读同一份坏缓存
+                dropFileCache(encodeURI(this.imageUrl))
                 if (this.retry >= MAX_RETRY) {
                   this.loadFailed = true
                   this.retryHint = ''
@@ -367,6 +362,15 @@ export function resizeImgFitWidth(imageSize: RectSize, width: number) {
     h: imageSize.h * width / imageSize.w
   }
   return result
+}
+
+/** 删除某张图片的文件缓存，用于清掉被当成图片存下的 WAF 挑战页 */
+function dropFileCache(loadSrc: string): void {
+  const knife = ImageKnife.getInstance()
+  if (!knife.isFileCacheInit()) {
+    return
+  }
+  knife.getFileCache().remove(knife.getEngineKeyImpl().generateFileKey(loadSrc))
 }
 
 @Concurrent

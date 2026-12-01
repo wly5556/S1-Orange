@@ -1,11 +1,28 @@
-import { CacheStrategy, ImageKnife } from '@ohos/imageknife'
+import { CacheStrategy, ImageKnife, ImageKnifeOption } from '@ohos/imageknife'
 import { PreferenceState } from '../../pages/NavProvider/NavigationPage'
 import { getSmilyImageCache, putSmilyImageCache, SmilyImageCacheRow, SmilyImageType } from '../dataStore/SmilyCache'
 import { FontSizeEnum } from '../fontSize/FontSizeEnum'
 import { arrayToString, stringToArray } from '../TextUtil'
 import { image } from '@kit.ImageKit'
+import { URL } from '../../api/base'
+import { imageRequestHeaders } from '../net/ImageHeader'
 
 const localSmilyCache: Map<string, PixelMap | string> = new Map()
+
+/** 表情的旧静态域名已停用，取图时换到主站同路径；缓存 key 仍用原地址 */
+function smilyFetchUrl(src: string): string {
+  if (src.startsWith(URL.SMILY_HOST_A)) {
+    return URL.SMILY_HOST_B + 'smiley/' + src.slice(URL.SMILY_HOST_A.length)
+  }
+  return src
+}
+
+function smilyRequestOption(src: string): ImageKnifeOption {
+  const option = new ImageKnifeOption()
+  option.loadSrc = src
+  option.headerOption = imageRequestHeaders(src)
+  return option
+}
 
 @Component
 export struct ImageSmily {
@@ -36,8 +53,9 @@ export struct ImageSmily {
       }
       localSmilyCache.set(this.src, this.imageData as (PixelMap | string))
     } else {
-      await imageKnife.preLoadCache(this.src)
-      const fileCache = await imageKnife.getCacheImage(this.src, CacheStrategy.File)
+      const fetchUrl = smilyFetchUrl(this.src)
+      await imageKnife.preLoadCache(smilyRequestOption(fetchUrl))
+      const fileCache = await imageKnife.getCacheImage(fetchUrl, CacheStrategy.File)
       if (fileCache != undefined) {
         if (typeof fileCache.source == 'object') {
           this.imageData = fileCache.source

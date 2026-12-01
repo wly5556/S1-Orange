@@ -1,5 +1,7 @@
 import { URL } from '../../api/base';
 import request from '../../api/request';
+import { imageRequestHeaders } from '../net/ImageHeader';
+import { ImageKnifeComponent } from '@ohos/imageknife';
 import { AniSpeed, SpringCurve } from '../Animation';
 import { AppThemeColor } from '../theme/basic/basic';
 import { BottomSafeArea } from './BottomSafeArea';
@@ -284,14 +286,22 @@ export struct ReplyImagePicker {
                                 this.openImageViewer(upIndex, image.id)
                               })
                           }
-                          Image(image.url)
+                          ImageKnifeComponent({
+                            imageKnifeOption: {
+                              // 论坛附件缩略图（forum.php?mod=image）同样要过 WAF，必须带凭据
+                              headerOption: imageRequestHeaders(image.url),
+                              loadSrc: encodeURI(image.url),
+                              objectFit: ImageFit.Contain,
+                              onComplete: () => {
+                                if (!this.imgLoaded[image.id]) {
+                                  this.imgLoaded[image.id] = true
+                                }
+                              }
+                            }
+                          })
                             .id('reply_picker_img_' + image.id)
-                            .onComplete(() => {
-                              this.imgLoaded[image.id] = true
-                            })
                             .opacity(this.imgLoaded[image.id] ? 1 : 0)
                             .animation({ duration: AniSpeed.ms120 })
-                            .objectFit(ImageFit.Contain)
                             .width('100%')
                             .height('100%')
                             .onClick(e => {

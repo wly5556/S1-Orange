@@ -56,6 +56,25 @@ async function createSession(sessionConfig: rcp.SessionConfiguration) {
 export let userCookieString: string = ''
 
 let userCookies: rcp.RequestCookies = {}
+
+/**
+ * 图片等不经过 rcp 的请求使用的 cookie：游客 cookie（含 WAF 凭据）打底，账号 cookie 覆盖。
+ * 只带账号 cookie 时，WAF 会把图片请求当未验证流量拦掉。
+ */
+export function imageCookieString(): string {
+  const merged: rcp.RequestCookies = {}
+  const guest = wafCookieStore.guestHeader()
+  Object.keys(guest).forEach((name: string) => {
+    merged[name] = guest[name]
+  })
+  Object.keys(userCookies).forEach((name: string) => {
+    const value = userCookies[name]
+    if (value != undefined) {
+      merged[name] = value
+    }
+  })
+  return Object.keys(merged).map((name: string) => `${name}=${merged[name]}`).join('; ')
+}
 let userFormHash: string = ''
 let userAppToken: string | undefined = undefined
 
