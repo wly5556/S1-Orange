@@ -61,3 +61,24 @@ export const APP_RELEASE_INFO = 'https://gitee.com/api/v5/repos/rI6tL9/S1-Orange
 export const GITHUB_RELEASE_PAGE = 'https://github.com/wly5556/S1-Orange/releases'
 
 export const DomainRegex = new RegExp(`^https:\/\/(?:[^\/]*\.)?${URL.DOMAIN.replaceAll('.','\.')}(?:\/.*)?$`)
+
+export const SMILY_RELATIVE_PREFIX = 'static/image/smiley/'
+
+/** 表情相对路径：static/image/smiley/face2017/253.png → face2017/253.png */
+export function smilyPathOf(src: string): string | undefined {
+  const url = src.trim()
+  if (!url.startsWith(SMILY_RELATIVE_PREFIX)) {
+    return undefined
+  }
+  let path = url.slice(SMILY_RELATIVE_PREFIX.length)
+  const end = path.search(/[?#]/)
+  if (end >= 0) {
+    path = path.slice(0, end)
+  }
+  return path.length > 0 ? path : undefined
+}
+
+export function smilyAbsoluteUrl(src: string): string {
+  const path = smilyPathOf(src)
+  return path != undefined ? URL.SMILY_HOST_B + 'smiley/' + path : src
+}

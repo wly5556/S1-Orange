@@ -1,4 +1,4 @@
-import { URL } from '../api/base'
+import { SMILY_RELATIVE_PREFIX, smilyAbsoluteUrl, smilyPathOf } from '../api/base'
 import {
   cloneGeneralNode,
   cloneUIRootNode,
@@ -10,7 +10,6 @@ import {
 import { mapColors } from './HTMLColorMap'
 
 const TABLE_CELL_SEPARATOR = '    '
-const SMILY_PATTERN = /\/(?:static\/)?image\/smiley\/([^\/?#]+)\/(\d+)\.(?:png|gif|jpg|jpeg|webp)(?:[?#].*)?$/i
 const SMILY_GROUP_PREFIX: Map<string, string> = new Map()
 SMILY_GROUP_PREFIX.set('face2017', 'f')
 SMILY_GROUP_PREFIX.set('carton2017', 'c')
@@ -1084,7 +1083,7 @@ export class BBCodeParser extends ContentParser {
           if (range.closed) {
             const url = range.content.trim()
             if (url.length > 0) {
-              if (this.isSmilyUrl(url)) {
+              if (smilyPathOf(url) != undefined) {
                 inlineNodes.push(new GeneralNode(UINodeName.ImgSmily, url))
               } else {
                 flushInline()
@@ -1461,14 +1460,10 @@ export class BBCodeParser extends ContentParser {
     return SMILY_PREFIX_GROUP.has(tag.name) && tag.value.length > 0
   }
 
-  private isSmilyUrl(url: string): boolean {
-    return url.includes(URL.SMILY_HOST_A) || url.includes(URL.SMILY_HOST_B)
-  }
-
   private smilyUrl(prefix: string, id: string): string {
     const group = SMILY_PREFIX_GROUP.get(prefix)
     if (group !== undefined) {
-      return URL.SMILY_HOST_A + group + '/' + id + '.png'
+      return SMILY_RELATIVE_PREFIX + group + '/' + id + '.png'
     }
     return ''
   }
@@ -1551,8 +1546,10 @@ export class MarkdownSerializer extends StyledContentSerializer {
   private serializeDivNodes(nodes: GeneralNode[]): string {
     const parts: string[] = []
     for (const node of nodes) {
-      if (node.name == UINodeName.Img || node.name == UINodeName.ImgSmily) {
+      if (node.name == UINodeName.Img) {
         parts.push(`![](${node.content})`)
+      } else if (node.name == UINodeName.ImgSmily) {
+        parts.push(`![](${smilyAbsoluteUrl(node.content)})`)
       } else if (node.name == UINodeName.Attach) {
         parts.push(`附件: ${node.content}`)
       } else if (node.name == UINodeName.IEdit) {
@@ -1607,7 +1604,7 @@ export class MarkdownSerializer extends StyledContentSerializer {
       if (node.name == UINodeName.Text || node.name == UINodeName.A) {
         result += this.applyMarkdownStyle(node, node.content)
       } else if (node.name == UINodeName.ImgSmily) {
-        result += `![](${node.content})`
+        result += `![](${smilyAbsoluteUrl(node.content)})`
       } else if (node.name == UINodeName.Br) {
         if (i != 0) {
           result += '\n'
@@ -1818,11 +1815,16 @@ export class BBCodeSerializer extends StyledContentSerializer {
 }
 
 export function smilyBbCode(src: string): string {
-  const matched = src.match(SMILY_PATTERN)
-  if (matched && matched.length == 3) {
-    const prefix = SMILY_GROUP_PREFIX.get(matched[1])
-    if (prefix) {
-      return `[${prefix}:${matched[2]}]`
+  const path = smilyPathOf(src)
+  if (path != undefined) {
+    const parts = path.split('/')
+    if (parts.length < 2) {
+      return ''
+    }
+    const prefix = SMILY_GROUP_PREFIX.get(parts[0])
+    const id = parts[1].substring(0, parts[1].lastIndexOf('.'))
+    if (prefix != undefined && /^\d+$/.test(id)) {
+      return `[${prefix}:${id}]`
     }
   }
   return ''

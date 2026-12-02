@@ -91,6 +91,18 @@ export async function getSmilyImageCache(key: string): Promise<SmilyImageCacheRo
   return row
 }
 
+ export async function deleteSmilyImageCache(keys: string[]) {
+  if (keys.length == 0) {
+    return
+  }
+  await cacheDbInitPromise
+  try {
+    await cacheDb!.delete(new relationalStore.RdbPredicates(TABLE_NAME).in(COLUMN.key, keys))
+  } catch (err) {
+    console.error(`Delete SmilyImageCache failed. Code:${err.code}, message:${err.message}`)
+  }
+}
+
 export async function clearSmilyImageCache() {
   await cacheDbInitPromise
   try {

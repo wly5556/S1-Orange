@@ -1,4 +1,4 @@
-import { URL } from '../../api/base';
+import { SMILY_RELATIVE_PREFIX, URL } from '../../api/base';
 import request from '../../api/request';
 import { AniSpeed, ClickDarkenEffect, HeavyClickEffect } from '../Animation';
 import { BasicDataSource } from '../BasicDataSource';
@@ -271,6 +271,5 @@ function extractSmiliesArray(input: string, smilies: Record<string, SmiliesInfo>
 
 function getSmilyUrl(smily: Smily, group: SmilyGroup) {
   const path = smily.path ? smily.path : group.path
-  // SMILY_HOST_A DNS -> 127.0.0.1
-  return URL.SMILY_HOST_B + 'smiley/' + path + '/' + smily.filename
+  return SMILY_RELATIVE_PREFIX + path + '/' + smily.filename
 }

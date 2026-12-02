@@ -2,7 +2,7 @@ import { Attachment } from '../../api/model/postList'
 import { AppThemeColor } from '../theme/basic/basic'
 import { colorizeReplyRedirect, convXML, convXMLOptions, fixUnmatchedTags, unescapeHtmlToXml } from '../XmlParser'
 import { Stack as Stack_t } from '@kit.ArkTS'
-import { URL } from '../../api/base'
+import { smilyPathOf } from '../../api/base'
 import { mapColors } from '../HTMLColorMap'
 import { LengthUnit } from '@kit.ArkUI'
 import { ImageContainer } from './ImageContainer'
@@ -392,7 +392,8 @@ export function PostContentParser(root: XMLParsed, imgUrl: string[]): PostConten
     } else if (node.name == UINodeName.Img) {
       if (node.attributes && node.attributes['src'] != undefined && node.attributes['src'].length > 0) {
         const imgSrc = node.attributes['src']
-        if (imgSrc.includes(URL.SMILY_HOST_A) || imgSrc.includes(URL.SMILY_HOST_B)) {
+        // 只认新格式：带 smilieid 且 src 是相对表情路径
+        if (node.attributes['smilieid'] != undefined && smilyPathOf(imgSrc) != undefined) {
           post.push(new GeneralNode(UINodeName.ImgSmily, imgSrc))
         } else {
           post.push(new GeneralNode(UINodeName.Img, imgSrc, imgUrl.length.toString()))
