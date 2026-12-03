@@ -292,11 +292,17 @@ export function initAccountManager() {
 const CHECKIN_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
 const CHECKIN_FORMHASH_PATTERN = /name="formhash" value="([^"]+)"/
 const CHECKIN_MESSAGE_PATTERN = /muanyun-053-message-text">([\s\S]*?)<\/div>/
+const CHECKIN_DUPLICATE_PATTERN = /已经签到/
 const CHECKIN_TOAST_DURATION = 2500
 
 interface CheckinResult {
   done: boolean
+  duplicated: boolean
   message: string
+}
+
+function emptyCheckinResult(): CheckinResult {
+  return { done: false, duplicated: false, message: '' }
 }
 
 async function queryCheckinFormhash(cookie: Object): Promise<string> {
@@ -313,13 +319,13 @@ async function queryCheckinFormhash(cookie: Object): Promise<string> {
 async function checkinAccount(uid: string): Promise<CheckinResult> {
   const cookieAsset = await queryAsset(cookieAssetAlias.get(uid))
   if (!cookieAsset || cookieAsset.length == 0 || cookieAsset[0].length == 0) {
-    return { done: false, message: '' }
+    return emptyCheckinResult()
   }
   const cookie = JSON.parse(cookieAsset[0]) as Object
   try {
     let formhash = await queryCheckinFormhash(cookie)
     if (formhash.length == 0) {
-      return { done: false, message: '' }
+      return emptyCheckinResult()
     }
     let html = await new request<string>(URL.CHECKIN_ACTION, URL.WEB_BASE)
       .header('User-Agent', CHECKIN_UA)
@@ -331,7 +337,7 @@ async function checkinAccount(uid: string): Promise<CheckinResult> {
       // formhash 失效时重新取一次再试
       formhash = await queryCheckinFormhash(cookie)
       if (formhash.length == 0) {
-        return { done: false, message: '' }
+        return emptyCheckinResult()
       }
       html = await new request<string>(URL.CHECKIN_ACTION, URL.WEB_BASE)
         .header('User-Agent', CHECKIN_UA)
@@ -343,12 +349,13 @@ async function checkinAccount(uid: string): Promise<CheckinResult> {
     const matched = html.match(CHECKIN_MESSAGE_PATTERN)
     if (matched) {
       const message = matched[1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim()
-      const done = message.includes('签到成功') || message.includes('已经签到过')
-      return { done, message }
+      const duplicated = CHECKIN_DUPLICATE_PATTERN.test(message)
+      const done = duplicated || message.includes('签到成功')
+      return { done, duplicated, message }
     }
-    return { done: false, message: '' }
+    return emptyCheckinResult()
   } catch (e) {
-    return { done: false, message: '' }
+    return emptyCheckinResult()
   }
 }
 
@@ -378,16 +385,18 @@ export async function dailySign() {
       return
     }
     const result = await checkinAccount(uid)
-    if (result.message.length > 0) {
+    // 重复签到（如已在其他设备签过）静默处理，不提示
+    if (result.message.length > 0 && !result.duplicated) {
       promptAction.showToast({
         message: `${accountName}: ${result.message}`,
         duration: CHECKIN_TOAST_DURATION
       })
     }
     if (result.done) {
+      // 记录本次签到所在自然日，保证每个自然日只签到一次
       await PreferenceManager.modify(conf => {
         if (conf.account_list[uid] != undefined) {
-          conf.account_list[uid].lastSign = now.getTime()
+          conf.account_list[uid].lastSign = todayAtMidnight.getTime()
         }
       })
     }
