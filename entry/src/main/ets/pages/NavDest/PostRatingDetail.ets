@@ -15,6 +15,7 @@ import { FontSizeEnum } from '../../common/fontSize/FontSizeEnum'
 import { PreferenceState } from '../NavProvider/NavigationPage'
 import { waitFor } from '../../common/AwaitUtil'
 import { promptAction } from '@kit.ArkUI'
+import { PreferenceManager } from '../../config/UserConfig'
 
 
 export interface PostRatingPopData {
@@ -91,12 +92,19 @@ export struct PostRatingDetail {
 
   @State ratingOptionErr?: string = ''
   @State ratingQuota: string = ''
-  @State ratingRangeText: string = ''
   @State ratingInput: number = 0
   @State minRating: number = 0
   @State maxRating: number = 0
   @State ratingReason: string = ''
+  @State notifyAuthor: boolean = false
+  @State notifyAuthorDisabled: boolean = false
   formData: Record<string, string> = {}
+
+  aboutToAppear(): void {
+    PreferenceManager.readonly(conf => {
+      this.notifyAuthor = conf.rating_notify_author
+    })
+  }
 
   async loadRatingQuota() {
     this.formData = {}
@@ -119,8 +127,11 @@ export struct PostRatingDetail {
     }
     animateTo(SpringCurve, () => this.ratingOptionErr = undefined)
     this.formData = formData
+    this.notifyAuthorDisabled = isNotifyAuthorDisabled(htmlStr)
+    if (this.notifyAuthorDisabled) {
+      this.notifyAuthor = false
+    }
     this.ratingQuota = quota.quota
-    this.ratingRangeText = quota.range
     const range = quota.range.split('~')
     if (range.length == 2) {
       this.minRating = parseInt(range[0])
@@ -171,15 +182,40 @@ export struct PostRatingDetail {
                   Text(this.ratingOptionErr).height(60)
                 } else {
                   Row() {
-                    Text('评分区间 ' + this.ratingRangeText).fontSize(FontSizeEnum[this.appState.fontSize].vp16)
+                    Row({ space: 4 }) {
+                      Checkbox({ name: 'rating_notify_author' })
+                        .select(this.notifyAuthor)
+                        .enabled(!this.notifyAuthorDisabled)
+                        .onChange((value: boolean) => {
+                          this.notifyAuthor = value
+                          PreferenceManager.modify(conf => {
+                            conf.rating_notify_author = value
+                          })
+                        })
+                      Text('通知作者')
+                        .fontSize(FontSizeEnum[this.appState.fontSize].vp14)
+                        .fontColor(this.appTheme.fontSecondary)
+                    }.alignItems(VerticalAlign.Center)
+
                     Text('今日剩余 ' + this.ratingQuota).fontSize(FontSizeEnum[this.appState.fontSize].vp16)
                   }.width('100%').padding(12)
                   .justifyContent(FlexAlign.SpaceBetween)
 
-                  TextInput({ text: `${this.ratingInput.toString()}` })
-                    .fontSize(FontSizeEnum[this.appState.fontSize].vp28)
-                    .width('auto')
-                    .onChange(newVal => this.setRatingInput(newVal))
+                  Row() {
+                    Text(this.minRating.toString())
+                      .fontSize(FontSizeEnum[this.appState.fontSize].vp14)
+                      .fontColor(this.appTheme.fontSecondary)
+                    TextInput({ text: `${this.ratingInput.toString()}` })
+                      .fontSize(FontSizeEnum[this.appState.fontSize].vp28)
+                      .width('auto')
+                      .onChange(newVal => this.setRatingInput(newVal))
+                    Text(this.maxRating.toString())
+                      .fontSize(FontSizeEnum[this.appState.fontSize].vp14)
+                      .fontColor(this.appTheme.fontSecondary)
+                  }.width('100%')
+                  .padding({ left: 12, right: 12 })
+                  .justifyContent(FlexAlign.SpaceBetween)
+                  .alignItems(VerticalAlign.Center)
                   Slider({
                     value: $$this.ratingInput,
                     min: this.minRating,
@@ -222,6 +258,8 @@ export struct PostRatingDetail {
                       .onClick(e => {
                         this.formData['score1'] = this.ratingInput.toString()
                         this.formData['reason'] = this.ratingReason
+                        // Discuz 以 sendreasonpm 是否为空判断是否通知作者
+                        this.formData['sendreasonpm'] = this.notifyAuthor ? '1' : ''
                         new request<string>(URL.RATING_ACTION, URL.WEB_BASE)
                           .toText()
                           .post(this.formData).then(htmlStr => {
@@ -351,4 +389,16 @@ function extractFormData(input: string): Record<string, string> | null {
     result[name] = value
   }
   return result
+}
+
+// 预表单没有下发 #sendreasonpm 或标记 disabled 时，不允许通知作者
+function isNotifyAuthorDisabled(input: string): boolean {
+  const idIndex = input.indexOf('id="sendreasonpm"')
+  if (idIndex == -1) {
+    return true
+  }
+  const start = input.lastIndexOf('<input', idIndex)
+  const end = input.indexOf('>', idIndex)
+  const tag = input.substring(start == -1 ? idIndex : start, end == -1 ? input.length : end)
+  return /(^|\s)disabled(=|\s|>|\/)/.test(tag)
 }
