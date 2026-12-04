@@ -168,7 +168,7 @@ export struct ThreadPostList {
   }
   @State imgViewer: ImageViewerParam = { urls: [], startAt: 0 }
   @State imgViewerShow: boolean = false
-  @Provide('visiblePage') currentPage: number = 1
+  @Provide('visiblePage') @Watch('currentPageChanged') currentPage: number = 1
   @Provide totalPage: number = 1
   @Provide @Watch('emptyPagesChanged') emptyPages: Set<number> = new Set
   @State jumpToPage: number = -1
@@ -222,24 +222,38 @@ export struct ThreadPostList {
     })
   }
 
+  // 页码一变化就先按整页记录历史：即使目标页还在加载、用户随即退出，也不会退回上一次的页码
+  recordPageHistory(page: number) {
+    if (page < 1 || this.pageParam.authorid !== undefined || !this.pageParam.subject || !this.pageParam.replies) {
+      return
+    }
+    RecordThreadViewHistory(this.pageParam.tid, this.pageParam.subject, '0', Date.now(),
+      estimatedRepliesForPage(page, this.pageParam.replies), page)
+  }
+
+  currentPageChanged() {
+    this.recordPageHistory(this.currentPage)
+  }
+
   onPageParamUpdate() {
     if (this.pageParam.replies == undefined) {
       return // 页面参数只有tid时的初始化情形，等待子页面回传正确的回帖数量
     }
     // 此时认为真正打开了帖子
     this.recomputeTotalPage()
-    if (this.pageParam.jumpToPage && !this.jumpToPageDone && this.pageParam.jumpToPage <= this.totalPage) {
+    if (this.pageParam.jumpToPage && !this.jumpToPageDone) {
       let jumpToPage = this.pageParam.jumpToPage!
       if (jumpToPage < 0) {
-        this.jumpToPage = Math.max(1, this.totalPage + 1 + jumpToPage)
-      } else if (jumpToPage > 1) {
-        this.jumpToPage = Math.min(this.totalPage, jumpToPage)
+        jumpToPage = this.totalPage + 1 + jumpToPage
       }
+      // 历史页码可能因回帖数变化而超出总页数，落到最后一页而不是退回第一页
+      this.jumpToPage = Math.max(1, Math.min(this.totalPage, jumpToPage))
       this.jumpToPageDone = true
     }
     if (this.pageParam.subject && this.pageParam.replies && this.pageParam.authorid === undefined) {
+      const recordPage = this.jumpToPageDone && this.jumpToPage > 0 ? this.jumpToPage : this.currentPage
       RecordThreadViewHistory(this.pageParam.tid, this.pageParam.subject, this.pageParam.jumpToPid || '0', Date.now(),
-        this.pageParam.replies, this.currentPage)
+        estimatedRepliesForPage(recordPage, this.pageParam.replies), recordPage)
       FlushThreadViewHistory(this.pageParam.tid)
     }
     this.updateEntryUnread()
@@ -482,7 +496,10 @@ export struct ThreadPostList {
             PageSlider({
               pageIndex: this.currentPage,
               totalPage: this.totalPage,
-              doJump: page => this.jumpToPage = page
+              doJump: page => {
+                this.recordPageHistory(page)
+                this.jumpToPage = page
+              }
             })
           }
 
@@ -632,9 +649,11 @@ export struct ThreadPostList {
         if (history) {
           this.lastReadFloorOnEntry = history.reply
           if (pageParam.jumpToPage == undefined && pageParam.jumpToPid == undefined) {
-            pageParam.jumpToPage = history.page
+            const historyPage = history.page > 0 ? history.page : 1
+            pageParam.jumpToPage = historyPage
             pageParam.jumpToPid = String(history.pid)
-            pageParam.replies = String(history.reply)
+            // 早期记录的回帖数可能未计入主楼，按页码补足，避免总页数少一页导致跳转失败
+            pageParam.replies = estimatedRepliesForPage(historyPage, String(history.reply))
           }
         }
       }
@@ -1068,8 +1087,9 @@ struct SinglePostPage {
     if (this.pageParam.subject != latestTitle) {
       this.pageParam.subject = latestTitle
     }
-    if (parseInt(this.pageParam.replies ?? '0') < parseInt(v.Variables.thread.replies)) {
-      this.pageParam.replies = String(parseInt(v.Variables.thread.replies) + 1)
+    const threadFloors = parseInt(v.Variables.thread.replies) + 1
+    if (parseInt(this.pageParam.replies ?? '0') < threadFloors) {
+      this.pageParam.replies = String(threadFloors)
     }
     if (this.pageParam.fid === undefined) {
       this.pageParam.fid = v.Variables.thread.fid
@@ -1360,7 +1380,7 @@ struct SinglePostPage {
     if (this.visiblePage == this.pageToLoad && this.isLoading == false && this.pageParam.authorid === undefined &&
       this.pageParam.subject && this.pageParam.replies) {
       RecordThreadViewHistory(this.pageParam.tid, this.pageParam.subject, this.pidMap[postIndex], Date.now(),
-        this.pageParam.replies, this.pageToLoad)
+        estimatedRepliesForPage(this.pageToLoad, this.pageParam.replies), this.pageToLoad)
     }
   }
 
