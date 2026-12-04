@@ -46,6 +46,15 @@ async function findSmilyCache(keys: string[]): Promise<SmilyImageCacheRow | unde
   return undefined
 }
 
+/** 删除表情的文件缓存，用于清掉被当成图片存下的 WAF 挑战页 */
+function dropSmilyFileCache(loadSrc: string): void {
+  const knife = ImageKnife.getInstance()
+  if (!knife.isFileCacheInit()) {
+    return
+  }
+  knife.getFileCache().remove(knife.getEngineKeyImpl().generateFileKey(loadSrc))
+}
+
 function smilyRequestOption(src: string): ImageKnifeOption {
   const option = new ImageKnifeOption()
   option.loadSrc = src
@@ -67,7 +76,6 @@ export struct ImageSmily {
     if (this.src == '') {
       return
     }
-    const imageKnife = ImageKnife.getInstance()
     const cacheKeys = smilyCacheKeys(this.src)
     const cacheKey = cacheKeys[0]
     const memoryCache = localSmilyCache.get(cacheKey)
@@ -80,7 +88,14 @@ export struct ImageSmily {
         const imageSource = image.createImageSource(dbCache.data.buffer) // 传入data(Uint8Array)会创建失败返回undefined;需要传入data.buffer(ArrayBuffer)
         this.imageData = await imageSource.createPixelMap()
       } else if (dbCache.type == SmilyImageType.GIF) {
-        this.imageData = arrayToString(dbCache.data)
+        const source = arrayToString(dbCache.data)
+        if (!source.startsWith('data:image/')) {
+          // 早期版本可能把 WAF 挑战页当成 GIF 存了进来，删掉重新取
+          await deleteSmilyImageCache([dbCache.key])
+          await this.loadFromFile(cacheKeys, cacheKey)
+          return
+        }
+        this.imageData = source
       }
       localSmilyCache.set(cacheKey, this.imageData as (PixelMap | string))
       if (dbCache.key != cacheKey) {
@@ -93,35 +108,46 @@ export struct ImageSmily {
         deleteSmilyImageCache(cacheKeys.slice(1))
       }
     } else {
-      const fetchUrl = smilyFetchUrl(this.src)
-      await imageKnife.preLoadCache(smilyRequestOption(fetchUrl))
-      const fileCache = await imageKnife.getCacheImage(fetchUrl, CacheStrategy.File)
-      if (fileCache != undefined) {
-        if (typeof fileCache.source == 'object') {
-          this.imageData = fileCache.source
-          const imagePackerApi: image.ImagePacker = image.createImagePacker()
-          imagePackerApi.packing(fileCache.source, { format: 'image/png', quality: 100 })
-            .then(buf => {
-              putSmilyImageCache({
-                key: cacheKey,
-                data: new Uint8Array(buf),
-                type: SmilyImageType.PNG
-              })
-            })
-        } else {
-          this.imageData = fileCache.source
+      await this.loadFromFile(cacheKeys, cacheKey)
+    }
+  }
+
+  private async loadFromFile(cacheKeys: string[], cacheKey: string): Promise<void> {
+    const imageKnife = ImageKnife.getInstance()
+    const fetchUrl = smilyFetchUrl(this.src)
+    await imageKnife.preLoadCache(smilyRequestOption(fetchUrl))
+    const fileCache = await imageKnife.getCacheImage(fetchUrl, CacheStrategy.File)
+    const source = fileCache == undefined ? undefined : fileCache.source
+    if (typeof source == 'string' && !source.startsWith('data:image/')) {
+      dropSmilyFileCache(fetchUrl)
+      await deleteSmilyImageCache(cacheKeys)
+      return
+    }
+    if (source == undefined) {
+      dropSmilyFileCache(fetchUrl)
+      return
+    }
+    if (typeof source == 'object') {
+      this.imageData = source
+      const imagePackerApi: image.ImagePacker = image.createImagePacker()
+      imagePackerApi.packing(source, { format: 'image/png', quality: 100 })
+        .then(buf => {
           putSmilyImageCache({
             key: cacheKey,
-            data: stringToArray(fileCache.source),
-            type: SmilyImageType.GIF
+            data: new Uint8Array(buf),
+            type: SmilyImageType.PNG
           })
-        }
-        localSmilyCache.set(cacheKey, fileCache.source)
-        // imageKnife.putCacheImage(this.src, fileCache.source as PixelMap, CacheStrategy.Memory) 用imageKnife管理内存缓存会使得载入时要和其它帖子图片、头像的加载队列竞争
-      } else {
-        // cache由于存储空间限制被删除
-      }
+        })
+    } else {
+      this.imageData = source
+      putSmilyImageCache({
+        key: cacheKey,
+        data: stringToArray(source),
+        type: SmilyImageType.GIF
+      })
     }
+    localSmilyCache.set(cacheKey, source)
+    // imageKnife.putCacheImage(this.src, fileCache.source as PixelMap, CacheStrategy.Memory) 用imageKnife管理内存缓存会使得载入时要和其它帖子图片、头像的加载队列竞争
   }
 
   build() {
