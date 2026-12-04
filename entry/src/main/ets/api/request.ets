@@ -218,9 +218,19 @@ export default class request<T> {
       if (err == undefined || err.type != 'Challenge') {
         return Promise.reject(err)
       }
+      return this.silentRetry(issue)
+    })
+  }
+
+  private silentRetry(issue: () => Promise<T>): Promise<T> {
+    this.composeCookies()
+    return issue().catch((retryErr: RequestError): Promise<T> => {
+      if (retryErr == undefined || retryErr.type != 'Challenge') {
+        return Promise.reject(retryErr)
+      }
       return wafGate.ensureVerified().then((verified: boolean): Promise<T> => {
         if (!verified) {
-          return Promise.reject(err)
+          return Promise.reject(retryErr)
         }
         return this.retryIssue(issue, 1)
       })
