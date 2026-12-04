@@ -13,7 +13,7 @@ import { URL } from '../../api/base'
 import { PreferenceManager } from '../../config/UserConfig'
 import { ErrorTips } from '../../common/component/ErrorTips'
 import { SpringCurve } from '../../common/Animation'
-import { MyNote } from '../../api/model/note'
+import { MyNote, Note } from '../../api/model/note'
 import { formatRelativeTime } from '../../common/TimeFormat'
 import { Avatar } from '../../common/component/Avatar'
 import { unescapeXml } from '../../common/XmlParser'
@@ -27,12 +27,17 @@ import { PropKey } from '../../common/Constants'
 export struct NoteList {
   pathStack: NavPathStack = new NavPathStack()
   @Consume appTheme: AppThemeColor
+  @Consume appState: PreferenceState
   dataSource: PageIndexDataSource = new PageIndexDataSource(0)
   context = getContext(this) as common.UIAbilityContext
   reloadCtrl: ReloadController = new ReloadController()
-  @Provide totalPage: number = 1
+  @Provide('postTotalPage') postTotalPage: number = 1
   @State jumpToPage: number = -1
   @State currentPage: number = 1
+  @Provide('rateTotalPage') rateTotalPage: number = 1
+  @State rateJumpToPage: number = -1
+  @State ratePage: number = 1
+  @State showRate: boolean = false
   @State pullToRefreshEnabled: boolean = true
   @StorageProp(PropKey.userId) @Watch('onAccountUpdate') uid?: string = undefined
 
@@ -51,10 +56,22 @@ export struct NoteList {
   }
 
   @Builder
-  contentBuilder(page: number, index: number, loadingIcon: SwipePageLoadingIcon) {
+  postContentBuilder(page: number, index: number, loadingIcon: SwipePageLoadingIcon) {
     SingleNotePage({
       pageToLoad: page,
-      loadingIcon
+      loadingIcon,
+      url: URL.NOTELIST,
+      isRate: false
+    })
+  }
+
+  @Builder
+  rateContentBuilder(page: number, index: number, loadingIcon: SwipePageLoadingIcon) {
+    SingleNotePage({
+      pageToLoad: page,
+      loadingIcon,
+      url: URL.NOTELIST_RATE,
+      isRate: true
     })
   }
 
@@ -64,7 +81,6 @@ export struct NoteList {
         onEnterAndLeaveTop: atTop => this.pullToRefreshEnabled = atTop
       }) {
         TitleBar({
-          titleContent: `提醒`,
           clickLeftButton: () => {
             this.popBack()
           },
@@ -73,23 +89,53 @@ export struct NoteList {
             action: () => this.reloadCtrl.reload()
           }]
         }) {
+          Select([{ value: '回复提醒' }, { value: '评分提醒' }])
+            .selected(this.showRate ? 1 : 0)
+            .value(this.showRate ? '评分提醒' : '回复提醒')
+            .height(50)
+            .font({ size: FontSizeEnum[this.appState.fontSize].vp18, weight: FontWeight.Medium })
+            .fontColor(this.appTheme.titleBarFont)
+            .onSelect((index: number) => {
+              this.showRate = index == 1
+            })
+
+          Blank()
+
           PageSlider({
-            pageIndex: this.currentPage,
-            totalPage: this.totalPage,
-            doJump: page => this.jumpToPage = page
+            pageIndex: this.showRate ? this.ratePage : this.currentPage,
+            totalPage: this.showRate ? this.rateTotalPage : this.postTotalPage,
+            doJump: page => {
+              if (this.showRate) {
+                this.rateJumpToPage = page
+              } else {
+                this.jumpToPage = page
+              }
+            }
           })
         }
 
         if (this.uid) {
-          SwipePageViewer({
-            enablePullToRefresh: this.pullToRefreshEnabled,
-            currentPage: this.currentPage,
-            contentBuilder: this.contentBuilder,
-            reloadCtrl: this.reloadCtrl,
-            jumpToPage: this.jumpToPage,
-            maxPage: this.totalPage,
-            cacheCount: 0
-          }).backgroundColor(this.appTheme.backgroundSecondary)
+          if (this.showRate) {
+            SwipePageViewer({
+              enablePullToRefresh: this.pullToRefreshEnabled,
+              currentPage: $ratePage,
+              contentBuilder: this.rateContentBuilder,
+              reloadCtrl: this.reloadCtrl,
+              jumpToPage: $rateJumpToPage,
+              maxPage: this.rateTotalPage,
+              cacheCount: 0
+            }).backgroundColor(this.appTheme.backgroundSecondary)
+          } else {
+            SwipePageViewer({
+              enablePullToRefresh: this.pullToRefreshEnabled,
+              currentPage: $currentPage,
+              contentBuilder: this.postContentBuilder,
+              reloadCtrl: this.reloadCtrl,
+              jumpToPage: $jumpToPage,
+              maxPage: this.postTotalPage,
+              cacheCount: 0
+            }).backgroundColor(this.appTheme.backgroundSecondary)
+          }
         } else {
           Column() {
             ErrorTips('请先登录')
@@ -125,7 +171,10 @@ struct SingleNotePage {
   @Consume @Watch('requestPostData') dataControlCounter: number
   pageToLoad: number = 1
   loadingIcon?: SwipePageLoadingIcon
-  @Consume totalPage: number
+  @Consume('postTotalPage') postTotalPage: number
+  @Consume('rateTotalPage') rateTotalPage: number
+  url: string = URL.NOTELIST
+  isRate: boolean = false
   @Consume appState: PreferenceState
   @State noteItem: NoteItemVM[] = []
   @State datetime: Record<string, string> = {}
@@ -150,20 +199,25 @@ struct SingleNotePage {
 
   requestPostData() {
     this.loadingIcon?.show(this.pageToLoad)
-    new request<wrapper<MyNote>>(URL.NOTELIST)
+    new request<wrapper<MyNote>>(this.url)
       .param('page', this.pageToLoad.toString())
       .get()
       .then(v => {
         if (v.Variables && v.Variables.list != null && v.Variables.count != null && v.Variables.perpage != null) {
           animateTo(SpringCurve, () => {
-            this.totalPage = Math.ceil(parseInt(v.Variables.count!) / parseInt(v.Variables.perpage!))
+            const total = Math.ceil(parseInt(v.Variables.count!) / parseInt(v.Variables.perpage!))
+            if (this.isRate) {
+              this.rateTotalPage = total
+            } else {
+              this.postTotalPage = total
+            }
             this.noteItem = v.Variables.list!.map(note => {
-              const item = extractNoteItem(note.note)
+              const item = extractNoteItem(note)
 
               const itemVM: NoteItemVM = {
                 id: note.id,
-                authorid: note.notevar?.actoruid ?? '',
-                author: note.notevar?.actorusername ?? '',
+                authorid: note.notevar?.actoruid ?? note.authorid,
+                author: note.notevar?.actorusername ?? note.author ?? '',
                 new: note.new,
                 reason: item.reason,
                 subject: item.subject,
@@ -176,7 +230,11 @@ struct SingleNotePage {
           })
         } else {
           this.noteItem = []
-          this.totalPage = 1
+          if (this.isRate) {
+            this.rateTotalPage = 1
+          } else {
+            this.postTotalPage = 1
+          }
         }
         this.loadingIcon?.hide(this.pageToLoad)
       })
@@ -190,7 +248,12 @@ struct SingleNotePage {
         uid: item.authorid
       })
       Text(item.author)
+        .fontSize(FontSizeEnum[this.appState.fontSize].vp16)
       Text(item.reason).opacity(.6)
+        .fontSize(FontSizeEnum[this.appState.fontSize].vp16)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1)
     }.alignItems(VerticalAlign.Center)
   }
 
@@ -212,7 +275,10 @@ struct SingleNotePage {
           Text(item.subject)
             .fontSize(FontSizeEnum[this.appState.fontSize].vp16)
             .padding(12)
-          Text(this.datetime[item.id]).alignSelf(ItemAlign.End).opacity(.6)
+          Text(this.datetime[item.id])
+            .fontSize(FontSizeEnum[this.appState.fontSize].vp16)
+            .alignSelf(ItemAlign.End)
+            .opacity(.6)
         }.alignItems(HorizontalAlign.Start)
         .width("100%")
         .padding(12)
@@ -250,20 +316,45 @@ interface NoteItem {
   url: string
 }
 
-function extractNoteItem(html: string): NoteItem {
-  const regex = /<a.*?>.*?<\/a>\s*([^<]+)\s*<a href="([^"]*)".*?>(.*?)<\/a>.*/;
-  const match = regex.exec(html);
-  if (match && match.length >= 4) {
-    return {
-      reason: match[1],
-      url: match[2],
-      subject: unescapeXml(match[3])
-    };
-  } else {
+function extractNoteItem(note: Note): NoteItem {
+  if (note.notevar != undefined) {
+    // 回复：<a>回复人</a> 回复了您的帖子 <a href="...">标题</a>
+    const match = /<a.*?>.*?<\/a>\s*([^<]+)\s*<a href="([^"]*)".*?>(.*?)<\/a>.*/.exec(note.note)
+    if (match && match.length >= 4) {
+      return {
+        reason: match[1],
+        url: match[2],
+        subject: unescapeXml(match[3])
+      }
+    }
     return {
       reason: '',
       url: '',
       subject: ''
-    };
+    }
+  }
+  // 评分：您在主题 <a href="...">标题</a> 的帖子被 <a href="...">评分人</a> 评分 … <blockquote>理由</blockquote>
+  // 与回复相反，第一个链接是帖子，第二个才是评分人
+  const anchorRegex = /<a href="([^"]*)"[^>]*>(.*?)<\/a>/g
+  const thread = anchorRegex.exec(note.note)
+  if (thread == null) {
+    return {
+      reason: '',
+      url: '',
+      subject: ''
+    }
+  }
+  const actor = anchorRegex.exec(note.note)
+  const tail = note.note.substring(actor != null ? actor.index + actor[0].length : thread.index + thread[0].length)
+  const reason = unescapeXml(tail
+    .replace('<div class="quote"><blockquote>', ' · ')
+    .replace('</blockquote></div>', '')
+    .replace(/<[^>]+>/g, ''))
+    .trim()
+    .replace(/\s+/g, ' ')
+  return {
+    reason: reason,
+    url: thread[1],
+    subject: unescapeXml(thread[2])
   }
 }

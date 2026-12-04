@@ -19,7 +19,7 @@ export interface Note {
   from_id: string
   from_idtype: string
   from_num: string
-  notevar: Notevar
+  notevar?: Notevar
 }
 
 export interface Notevar {

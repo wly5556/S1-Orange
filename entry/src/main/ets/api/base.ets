@@ -47,6 +47,7 @@ export enum URL {
   PM_DETAIL = 'index.php?module=mypm&subop=view&version=1',
   NEW_PM_ACTION = 'index.php?module=sendpm&pmsubmit=true',
   NOTELIST = 'index.php?module=mynotelist&view=mypost&type=post&version=3',
+  NOTELIST_RATE = 'index.php?module=mynotelist&view=mypost&type=rate&version=3',
   BLOCKLIST_WEB = 'home.php?mod=space&do=friend&view=blacklist',
   BLOCK_ACTION = 'home.php?mod=spacecp&ac=friend&op=blacklist',
   DARKROOM = 'forum.php?mod=misc&action=showdarkroom&ajaxdata=json',
