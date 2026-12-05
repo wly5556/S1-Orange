@@ -1,7 +1,6 @@
 import { webview } from '@kit.ArkWeb'
 import { common } from '@kit.AbilityKit'
 import { preferences } from '@kit.ArkData'
-import { BusinessError } from '@kit.BasicServicesKit'
 import { wafCookieStore } from '../net/WafCookieStore'
 import { wafGate, wafVerifyStats } from '../net/WafGate'
 import { PropKey } from '../Constants'
@@ -160,39 +159,44 @@ export struct WafVerifyOverlay {
     persistCurrentCookie(jar)
   }
 
-  /**
-   * 页面加载完成：只有出现“新的”验证标记才自动关闭。
-   * 打开时带进来的旧标记可能已失效，不能用它判定通过。
-   * 另外，若这次加载到的不是验证页（例如静态图被打通、接口直接返回 JSON），
-   * 说明 WAF 已放行本次请求，直接关闭浮层让请求重试，避免停在无验证码的空框。
-   */
-  private onPageLoaded(pageKind: string): void {
+  private onPageLoaded(): void {
     if (!wafGate.isVerifying()) {
       return
     }
+    if (this.checkClearance()) {
+      return
+    }
+    this.checkImageLoaded()
+  }
+
+  private checkClearance(): boolean {
     const raw = this.readCookie()
     const clearance = clearanceOf(raw)
     this.syncCookies(raw)
-    if (clearance.length > 0 && clearance != this.initialClearance) {
-      this.initialClearance = clearance
-      wafVerifyStats.markDone()
-      this.todayCount = wafVerifyStats.todayCount()
-      wafGate.finish(true)
-      return
+    if (clearance.length == 0 || clearance == this.initialClearance) {
+      return false
     }
-    if (pageKind == 'resource') {
-      wafGate.finish(true)
-    }
+    this.initialClearance = clearance
+    wafVerifyStats.markDone()
+    this.todayCount = wafVerifyStats.todayCount()
+    wafGate.finish(true)
+    return true
   }
 
-  /** 判断加载到的是验证页还是已被放行的资源；判断失败时按验证页处理 */
-  private probePage(): void {
-    this.controller.runJavaScript(
-      '(function(){var t=document.contentType||"";return t.indexOf("text/html")>=0?"html":"resource"})()',
-      (err: BusinessError, result: string) => {
-        const allowed = err == undefined && result != undefined && result.indexOf('resource') >= 0
-        this.onPageLoaded(allowed ? 'resource' : 'html')
-      })
+  private checkImageLoaded(): void {
+    try {
+      this.controller.runJavaScript(
+        'document.contentType.indexOf("image/") == 0 && document.images.length > 0 && document.images[0].naturalWidth > 0')
+        .then((result: string) => {
+          if (result.indexOf('true') >= 0) {
+            wafGate.finish(true)
+          }
+        })
+        .catch(() => {
+        })
+    } catch (e) {
+      // WebView 已回收
+    }
   }
 
   /** 用户主动关闭：回收当前 cookie，不再判断验证结果 */
@@ -274,7 +278,7 @@ export struct WafVerifyOverlay {
           .horizontalScrollBarAccess(false)
           .verticalScrollBarAccess(false)
           .onPageEnd(() => {
-            this.probePage()
+            this.onPageLoaded()
           })
           .width('100%')
           .layoutWeight(1)
