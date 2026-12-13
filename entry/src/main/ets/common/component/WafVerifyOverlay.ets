@@ -271,6 +271,8 @@ export struct WafVerifyOverlay {
 
         Web({ src: this.verifyUrl, controller: this.controller })
           .metaViewport(true)
+          .overviewModeAccess(false)
+          .initialScale(75)
           .zoomAccess(false)
           .darkMode(this.appTheme.isDark ? WebDarkMode.On : WebDarkMode.Off)
           .forceDarkAccess(this.appTheme.isDark)
@@ -303,8 +305,8 @@ export struct WafVerifyOverlay {
         .width('100%')
         .padding({ left: 16, right: 16, top: 4, bottom: 8 })
       }
-      // 尺寸按挑战页内容定：移动端卡片 368x220，另需容纳底部提示
-      .width(368)
+      // 只缩放网页，保留顶部拖动条和底部操作区的尺寸。
+      .width(328)
       .height(340)
       .constraintSize({ maxWidth: '100%', maxHeight: '80%' })
       .backgroundColor(this.appTheme.backgroundPrimary)
