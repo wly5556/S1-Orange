@@ -1,9 +1,11 @@
-import { DownsampleStrategy, ImageKnife, ImageKnifeComponent, ImageKnifeRequest } from '@ohos/imageknife'
+import { DownsampleStrategy, ImageKnife, ImageKnifeComponent, ImageKnifeOption, ImageKnifeRequest } from '@ohos/imageknife'
 import { openInBrowser } from '../WantUitl'
 import { common } from '@kit.AbilityKit'
 import { PreferenceState } from '../../pages/NavProvider/NavigationPage'
 import { FontSizeEnum } from '../fontSize/FontSizeEnum'
 import { markImageViewerTransitionFromClick } from './ImageViewer'
+import { ImageDownloadIndicator } from './ImageDownloadIndicator'
+import { downloadImage } from '../net/ImageDownload'
 import { imageRequestHeaders } from '../net/ImageHeader'
 import { rcp } from '@kit.RemoteCommunicationKit'
 import { BusinessError } from '@kit.BasicServicesKit'
@@ -71,7 +73,6 @@ export struct ImageContainer {
   @Consume appState: PreferenceState
   @State imageUrl: string = ''
   @State loadComplete: boolean = false
-  @State loadingProgress: number = 0
   @State loadFailed: boolean = false
   @State retryHint: string = ''
   @State placeholderPixelMap: image.PixelMap | undefined = undefined
@@ -187,7 +188,16 @@ export struct ImageContainer {
     }
     this.hashRequested = true
     try {
-      const path = await ImageKnife.getInstance().preLoadCache(encodeURI(this.src))
+      // 冷启动时可能只命中内存，为生成占位图再次下载原图得不偿失。
+      const knife = ImageKnife.getInstance()
+      if (!knife.isFileCacheInit()) {
+        return
+      }
+      const key = knife.getEngineKeyImpl().generateFileKey(encodeURI(this.src))
+      const path = knife.getFileCache().getFileToPath(key)
+      if (!path) {
+        return
+      }
       let hash = ''
       try {
         hash = (await taskpool.execute(encodeThumbHashTask, path)) as string
@@ -208,6 +218,63 @@ export struct ImageContainer {
     }
   }
 
+  // ImageKnifeComponent 通过 @ObjectLink 接收 @Observed 实例。
+  private createImageOption(): ImageKnifeOption {
+    const option = new ImageKnifeOption()
+    option.headerOption = imageRequestHeaders(this.imageUrl)
+    option.loadSrc = encodeURI(this.imageUrl)
+    option.customGetImage = this.retry >= NO_PROXY_FROM_RETRY ? customGetImageNoProxy :
+      (this.showDownloadProgress() ? customGetImageWithProgress : undefined)
+    option.objectFit = ImageFit.Contain
+    option.onLoadListener = {
+      onLoadFailed: (err: string, request?: ImageKnifeRequest) => {
+        // 被 WAF 拦下时返回的是 200 + 挑战页，会被当成图片落盘；不删掉的话每次重试都读同一份坏缓存
+        dropFileCache(encodeURI(this.imageUrl))
+        if (this.retry >= MAX_RETRY) {
+          this.loadFailed = true
+          this.retryHint = ''
+          this.onFailed()
+        } else {
+          this.retry += 1
+          this.retryHint = this.retry >= NO_PROXY_FROM_RETRY
+            ? '网络异常\n\n重试2次'
+            : '网络异常\n\n重试1次'
+          this.imageUrl = ''
+          setTimeout(() => {
+            this.imageUrl = this.src
+          }, 10)
+        }
+      }
+    }
+    // 预览只解码到显示区域大小；查看器在转场动画结束后才切到原图
+    option.downsampleOf = this.usedByImageViewer && this.fullResolution
+      ? DownsampleStrategy.NONE
+      : DownsampleStrategy.FIT_CENTER_QUALITY
+    option.onComplete = (imageSize) => {
+      // 给ImageKnifeComponent用auto height在显示动图的时候，会按height 100%来处理，而不是自适应图片高度
+      // 暂时二次设置图片高度
+      this.loadComplete = true
+      this.retryHint = ''
+      if (imageSize) {
+        this.imgSize = {
+          w: imageSize.width,
+          h: imageSize.height
+        }
+        if (this.usedByImageViewer === false) {
+          reportImageSize(this.src, imageSize.width, imageSize.height)
+          this.computeThumbHash(imageSize.width, imageSize.height)
+        }
+        this.resize(imageSize.componentWidth)
+      }
+    }
+    return option
+  }
+
+  private showDownloadProgress(): boolean {
+    return !this.usedByImageViewer && this.retry === 0 &&
+      (this.imageUrl.startsWith('https://') || this.imageUrl.startsWith('http://'))
+  }
+
   build() {
     Stack() {
       if ((!this.loadComplete && !this.usedByImageViewer) || this.loadFailed || this.teardownFading) {
@@ -225,6 +292,11 @@ export struct ImageContainer {
               Image($r('app.media.face_253_akarin'))
                 .width(FontSizeEnum[this.appState.fontSize].vp40)
                 .height(FontSizeEnum[this.appState.fontSize].vp40)
+            } else if (!this.teardownFading && this.showDownloadProgress()) {
+              ImageDownloadIndicator({
+                src: encodeURI(this.imageUrl),
+                labelSize: FontSizeEnum[this.appState.fontSize].vp12
+              })
             } else if (this.retryHint) {
               Text(this.retryHint)
                 .opacity(.4)
@@ -251,53 +323,7 @@ export struct ImageContainer {
       }
       if (this.imageUrl && !this.loadFailed) {
         ImageKnifeComponent({
-          imageKnifeOption: {
-            headerOption: imageRequestHeaders(this.imageUrl),
-            loadSrc: encodeURI(this.imageUrl),
-            customGetImage: this.retry >= NO_PROXY_FROM_RETRY ? customGetImageNoProxy : undefined,
-            objectFit: ImageFit.Contain,
-            onLoadListener: {
-              onLoadFailed: (err) => {
-                // 被 WAF 拦下时返回的是 200 + 挑战页，会被当成图片落盘；不删掉的话每次重试都读同一份坏缓存
-                dropFileCache(encodeURI(this.imageUrl))
-                if (this.retry >= MAX_RETRY) {
-                  this.loadFailed = true
-                  this.retryHint = ''
-                  this.onFailed()
-                } else {
-                   this.retry += 1
-                  this.retryHint = this.retry >= NO_PROXY_FROM_RETRY
-                    ? '网络异常\n\n重试2次'
-                    : '网络异常\n\n重试1次'
-                  this.imageUrl = ''
-                  setTimeout(() => {
-                    this.imageUrl = this.src
-                  }, 10)
-                }
-              }
-            },
-            // 预览只解码到显示区域大小；查看器在转场动画结束后才切到原图
-            downsampleOf: this.usedByImageViewer && this.fullResolution
-              ? DownsampleStrategy.NONE
-              : DownsampleStrategy.FIT_CENTER_QUALITY,
-            onComplete: (imageSize) => {
-              // 给ImageKnifeComponent用auto height在显示动图的时候，会按height 100%来处理，而不是自适应图片高度
-              // 暂时二次设置图片高度
-              this.loadComplete = true
-              this.retryHint = ''
-              if (imageSize) {
-                this.imgSize = {
-                  w: imageSize.width,
-                  h: imageSize.height
-                }
-                if (this.usedByImageViewer === false) {
-                  reportImageSize(this.src, imageSize.width, imageSize.height)
-                  this.computeThumbHash(imageSize.width, imageSize.height)
-                }
-                this.resize(imageSize.componentWidth)
-              }
-            }
-          }
+          imageKnifeOption: this.createImageOption()
         }).onClick(this.onImgClick ? (e) => {
           // 先记录锚点并标记有效，再打开查看器。
           // 若先 onImgClick ，会导致查看器读到未标记的 valid=false，冷启动首次入场动画丢失位移。
@@ -371,6 +397,12 @@ function dropFileCache(loadSrc: string): void {
     return
   }
   knife.getFileCache().remove(knife.getEngineKeyImpl().generateFileKey(loadSrc))
+}
+
+@Concurrent
+async function customGetImageWithProgress(context: Context, src: string | PixelMap | Resource,
+  headers?: Record<string, Object>): Promise<ArrayBuffer | undefined> {
+  return typeof src === 'string' ? downloadImage(src, headers) : undefined
 }
 
 @Concurrent
