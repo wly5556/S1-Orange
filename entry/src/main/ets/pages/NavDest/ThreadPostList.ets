@@ -1,3 +1,4 @@
+import { minuteClock } from '../../common/MinuteClock'
 import { DomainRegex, URL } from '../../api/base'
 import request, { RequestError } from '../../api/request'
 import {
@@ -1375,7 +1376,7 @@ struct SinglePostPage {
   private visibleStart: number = 0
   private sampleTimer?: number
   private restoreTimer?: number
-  postDatetimeUpdateTimer?: number
+  private refreshDate = (): void => this.updatePostDatetime()
 
   private active(): boolean {
     return this.mounted && this.threadShown && this.foreground && this.visiblePage == this.pageToLoad
@@ -1392,6 +1393,7 @@ struct SinglePostPage {
   visibilityChanged(): void {
     if (this.active()) {
       this.applyTotal()
+      minuteClock.subscribe(this.refreshDate)
       this.updatePostDatetime()
       this.restoreOrSample(this.networkDone || this.requestFailed)
     } else {
@@ -1399,6 +1401,7 @@ struct SinglePostPage {
         this.recordViewport(true)
         FlushThreadViewHistory()
       }
+      minuteClock.unsubscribe(this.refreshDate)
       clearTimeout(this.sampleTimer)
       clearTimeout(this.restoreTimer)
       this.sampleTimer = undefined
@@ -1461,13 +1464,11 @@ struct SinglePostPage {
     this.mounted = true
     this.bottomSafeHeight = this.bottomSafeTargetHeight()
     this.requestPostData()
-    this.postDatetimeUpdateTimer = setInterval((): void => this.updatePostDatetime(), 60 * 1000)
     this.visibilityChanged()
   }
 
   aboutToDisappear(): void {
     this.mounted = false
-    clearInterval(this.postDatetimeUpdateTimer)
     this.visibilityChanged()
     this.cacheHintTimer.end()
     const offset = this.scroller.currentOffset()

@@ -1,3 +1,4 @@
+import { minuteClock } from '../common/MinuteClock'
 import { AbilityConstant, Configuration, UIAbility, Want } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
@@ -101,12 +102,14 @@ export default class EntryAbility extends UIAbility {
   }
 
   onDestroy(): void | Promise<void> {
+    minuteClock.setActive(false)
     return FlushThreadViewHistory()
   }
 
   onBackground(): void {
     // 需早于可见区域归零事件：登记此刻还处于激活态的图片容器，使其不因切后台而销毁
     imageBackgroundGuard.onAppBackground()
+    minuteClock.setActive(false)
     AppStorage.setOrCreate(PropKey.appForeground, false)
     FlushThreadViewHistory()
     saveAvatarCacheState()
@@ -115,6 +118,7 @@ export default class EntryAbility extends UIAbility {
 
   onForeground(): void {
     AppStorage.setOrCreate(PropKey.appForeground, true)
+    minuteClock.setActive(true)
     dailySign()
   }
 

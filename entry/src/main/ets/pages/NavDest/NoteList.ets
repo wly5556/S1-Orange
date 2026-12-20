@@ -1,3 +1,4 @@
+import { minuteClock } from '../../common/MinuteClock'
 import { BottomSafeArea } from '../../common/component/BottomSafeArea'
 import { OuterScroller } from '../../common/component/OuterScroller'
 import { TitleBar } from '../../common/component/TitleBar'
@@ -178,15 +179,15 @@ struct SingleNotePage {
   @Consume appState: PreferenceState
   @State noteItem: NoteItemVM[] = []
   @State datetime: Record<string, string> = {}
-  updateDatetimeInterval: number = 0
+  private refreshDate = (): void => this.updateDatetime()
 
   aboutToAppear(): void {
     this.requestPostData()
-    this.updateDatetimeInterval = setInterval((): void => this.updateDatetime(), 60000)
+    minuteClock.subscribe(this.refreshDate)
   }
 
   aboutToDisappear(): void {
-    clearInterval(this.updateDatetimeInterval)
+    minuteClock.unsubscribe(this.refreshDate)
   }
 
   updateDatetime() {

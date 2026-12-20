@@ -1,3 +1,4 @@
+import { minuteClock } from '../../common/MinuteClock'
 import { DbPageDataSource } from '../../common/BasicDataSource'
 import { BottomSafeArea } from '../../common/component/BottomSafeArea'
 import { OuterScroller } from '../../common/component/OuterScroller'
@@ -53,7 +54,7 @@ export struct DraftPage {
   dataSource: DraftDataSource = new DraftDataSource()
   context = getContext(this) as common.UIAbilityContext
   @State nowDate: Date = new Date()
-  dateInterval: number = 0
+  private refreshDate = (): void => { this.nowDate = new Date() }
   @State draftCount?: number = undefined
   @StorageProp(PropKey.userId) @Watch('loadUser') uid?: string = undefined
 
@@ -69,15 +70,13 @@ export struct DraftPage {
   }
 
   aboutToAppear(): void {
-    this.dateInterval = setInterval(() => {
-      this.nowDate = new Date()
-    }, 60000)
+    minuteClock.subscribe(this.refreshDate)
     this.draftInsertedListener = DraftModifiedListener.on((): void => this.loadUser())
   }
 
   aboutToDisappear(): void {
     this.draftInsertedListener && DraftModifiedListener.off(this.draftInsertedListener)
-    clearInterval(this.dateInterval)
+    minuteClock.unsubscribe(this.refreshDate)
   }
 
   build() {

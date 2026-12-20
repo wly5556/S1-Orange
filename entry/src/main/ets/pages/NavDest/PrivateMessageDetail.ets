@@ -1,3 +1,4 @@
+import { minuteClock } from '../../common/MinuteClock'
 import { ArrayDataSource } from '../../common/BasicDataSource'
 import { BottomSafeArea } from '../../common/component/BottomSafeArea'
 import { OuterScroller } from '../../common/component/OuterScroller'
@@ -134,7 +135,7 @@ export struct PmDetail {
   @Consume appState: PreferenceState
   @State imgViewer: ImageViewerParam = { urls: [], startAt: 0 }
   @State nowDate: Date = new Date()
-  dateInterval: number = 0
+  private refreshDate = (): void => { this.nowDate = new Date() }
   scroller: ListScroller = new ListScroller()
   dataSource: PmDataSource = new PmDataSource(() => {
     this.scroller.scrollEdge(Edge.Bottom)
@@ -153,13 +154,11 @@ export struct PmDetail {
 
 
   aboutToAppear(): void {
-    this.dateInterval = setInterval(() => {
-      this.nowDate = new Date()
-    }, 60000)
+    minuteClock.subscribe(this.refreshDate)
   }
 
   aboutToDisappear(): void {
-    clearInterval(this.dateInterval)
+    minuteClock.unsubscribe(this.refreshDate)
   }
 
   @Builder

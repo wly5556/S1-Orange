@@ -1,3 +1,4 @@
+import { minuteClock } from '../../common/MinuteClock'
 import { ArrayDataSource } from '../../common/BasicDataSource'
 import { BottomSafeArea } from '../../common/component/BottomSafeArea'
 import { OuterScroller } from '../../common/component/OuterScroller'
@@ -39,7 +40,7 @@ export struct BlockListPage {
   dataSourceBlockUser: ArrayDataSource<BlockUserInfo> = new ArrayDataSource()
   context = getContext(this) as common.UIAbilityContext
   @State nowDate: Date = new Date()
-  dateInterval: number = 0
+  private refreshDate = (): void => { this.nowDate = new Date() }
   @State blockUserListLen?: number = undefined
   @State syncTipShow: boolean = false
   @State remoteSyncAt: Date = new Date()
@@ -73,13 +74,11 @@ export struct BlockListPage {
   }
 
   aboutToAppear(): void {
-    this.dateInterval = setInterval(() => {
-      this.nowDate = new Date()
-    }, 60000)
+    minuteClock.subscribe(this.refreshDate)
   }
 
   aboutToDisappear(): void {
-    clearInterval(this.dateInterval)
+    minuteClock.unsubscribe(this.refreshDate)
   }
 
   build() {

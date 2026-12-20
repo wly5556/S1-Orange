@@ -1,3 +1,4 @@
+import { minuteClock } from '../../common/MinuteClock'
 import { BottomSafeArea } from '../../common/component/BottomSafeArea'
 import { OuterScroller } from '../../common/component/OuterScroller'
 import { TitleBar } from '../../common/component/TitleBar'
@@ -40,23 +41,21 @@ export struct PrivateMessageViewer {
   }
 
   @Provide nowDate: Date = new Date()
-  dateInterval: number = 0
+  private refreshDate = (): void => { this.nowDate = new Date() }
 
   popBack() {
     this.pathStack.pop()
   }
 
   aboutToAppear(): void {
-    this.dateInterval = setInterval(() => {
-      this.nowDate = new Date()
-    }, 60000)
+    minuteClock.subscribe(this.refreshDate)
     PreferenceManager.readonly(conf => {
       this.uid = conf.user_uid
     })
   }
 
   aboutToDisappear(): void {
-    clearInterval(this.dateInterval)
+    minuteClock.unsubscribe(this.refreshDate)
   }
 
   @Builder
