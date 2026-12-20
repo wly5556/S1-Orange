@@ -56,6 +56,8 @@ import {
 } from './WriteReply'
 import {
   groupPostNodes,
+  LONG_POST_TEXT_LENGTH,
+  splitPostText,
   parseXML,
   PostContentParser,
   PostRenderItem,
@@ -88,6 +90,7 @@ import { reportPostLocation } from '../../common/dataStore/PostLocationData'
 import { followHandDialogActive } from '../../common/FollowHandDialogHelper'
 
 export interface PostViewModel {
+  parts?: ArrayDataSource<UIRootNode[]>
   node: UIRootNode[]
   uid: string,
   username: string,
@@ -128,6 +131,7 @@ export interface ThreadPostParam {
   replies?: string // 含主楼，初始值仅用于导航
   historyUid?: string
   resumeIndex?: number
+  resumePart?: number
   previousReply?: number
   resumeOffset?: number
   resumeOuterOffset?: number
@@ -664,6 +668,7 @@ export struct ThreadPostList {
             pageParam.jumpToPage = historyPage
             pageParam.jumpToPid = String(history.pid)
             pageParam.resumeIndex = history.item_index ?? 0
+            pageParam.resumePart = history.part_index ?? -1
             pageParam.resumeOffset = history.item_offset ?? 0
             pageParam.resumeOuterOffset = history.outer_offset ?? 0
             pageParam.replies = estimatedRepliesForPage(historyPage, pageParam.replies ?? String(history.reply))
@@ -1171,6 +1176,16 @@ struct SinglePostPage {
         this.mdRendered.set(vm.pid, mdNode)
         this.mdRenderShow.set(vm.pid, true)
       }
+      // 旧记录的偏移量相对整楼。恢复该条时沿用整楼布局，避免把偏移截断在第一段。
+      const legacyOffset = vm.pid == this.pageParam.jumpToPid && this.pageParam.resumePart == -1 &&
+        (this.pageParam.resumeOffset ?? 0) > 0
+      if (!mdNode && !legacyOffset && plaintextPost.length >= LONG_POST_TEXT_LENGTH &&
+        !(index == 0 && this.pageToLoad == 1)) {
+        const parts = splitPostText(post.node)
+        if (parts.length > 0) {
+          vm.parts = new ArrayDataSource<UIRootNode[]>().reload(parts)
+        }
+      }
       postArray.push(vm)
     })
     this.refreshInlineAttachmentAid()
@@ -1430,23 +1445,34 @@ struct SinglePostPage {
       return
     }
     const index = found >= 0 ? found : Math.min(this.pageParam.resumeIndex ?? 0, this.pidMap.length - 1)
-    const offset = found >= 0 ? this.pageParam.resumeOffset ?? 0 : 0
+    const post = this.postDataSource.getData(index)
+    const parts = post && this.useParts(post) ? post.parts!.totalCount() : 0
+    const requested = found >= 0 ? Math.max(0, this.pageParam.resumePart ?? 0) : 0
+    const part = Math.min(requested, Math.max(0, parts - 1))
+    const offset = found >= 0 && part == requested ? this.pageParam.resumeOffset ?? 0 : 0
+    const align = (): void => {
+      if (parts > 0) {
+        this.scroller.scrollToItemInGroup(index, part, false, ScrollAlign.START)
+      } else {
+        this.scroller.scrollToIndex(index, false, ScrollAlign.START)
+      }
+    }
     clearTimeout(this.restoreTimer)
     this.restoreTimer = setTimeout(() => {
       if (!this.active() || this.jumpToPost != target) {
         return
       }
-      this.scroller.scrollToIndex(index, false, ScrollAlign.START)
+      align()
       this.restoreTimer = setTimeout(() => {
         this.restoreTimer = undefined
         if (!this.active() || this.jumpToPost != target) {
           return
         }
-        const rect = this.scroller.getItemRect(index)
+        const rect = parts > 0 ? this.scroller.getItemRectInGroup(index, part) : this.scroller.getItemRect(index)
         if (rect.height > 0 && offset > 0) {
           this.scroller.scrollBy(0, rect.y + Math.min(offset, Math.max(0, rect.height - 1)))
         } else {
-          this.scroller.scrollToIndex(index, false, ScrollAlign.START)
+          align()
         }
         this.jumpToPost = ''
         this.contentVisible = true
@@ -1535,12 +1561,19 @@ struct SinglePostPage {
       if (!post || index < 0 || post.pid != this.pidMap[index]) {
         return
       }
-      const rect = this.scroller.getItemRect(index)
+      const grouped = this.useParts(post)
+      const part = grouped ? visible.itemIndexInGroup ?? -1 : 0
+      if (part < 0) {
+        return
+      }
+      const rect = grouped ? this.scroller.getItemRectInGroup(index, part) : this.scroller.getItemRect(index)
       if (rect.height <= 0 || rect.y + rect.height <= 0 || rect.y > 1) {
         return
       }
       if (!leaving) {
-        this.updateFloorSelection(index, rect.y, rect.height)
+        // 分组只测量视口附近的段，不能把分组当前高度当作整楼高度。
+        const count = grouped ? post.parts!.totalCount() : 1
+        this.updateFloorSelection(index, rect.y - part * rect.height, count * rect.height)
       }
       if (this.longScreenshotMode || this.pageParam.authorid !== undefined || !this.pageParam.subject) {
         return
@@ -1552,6 +1585,7 @@ struct SinglePostPage {
         page: this.pageToLoad,
         pid: Number(post.pid),
         item_index: index,
+        part_index: grouped ? part : -1,
         item_offset: Math.max(0, -rect.y),
         outer_offset: this.outerOffset,
         reply: total,
@@ -1821,7 +1855,8 @@ struct SinglePostPage {
   }
 
   @LocalBuilder
-  buildPost(post: PostViewModel, compIndex: number) {
+  buildPost(post: PostViewModel, compIndex: number, part?: UIRootNode[], first: boolean = true,
+    last: boolean = true) {
     Column() {
       if (this.blockList.has(post.uid)) {
         Row({ space: 12 }) {
@@ -1856,125 +1891,127 @@ struct SinglePostPage {
           })
         }.width('100%')
       } else {
-        Row() {
-          Avatar({
-            uid: post.uid,
-            avatarSize: FontSizeEnum[this.appState.fontSize].vp40,
-            transitionIndex: this.generateAvatarTransKey(compIndex)
-          }).onClick(() => {
-            const userSpaceParam: UserSpaceParam = {
+        if (first) {
+          Row() {
+            Avatar({
               uid: post.uid,
-              username: post.username,
-              avatarTransitionIndex: this.generateAvatarTransKey(compIndex)
-            }
-            openUserSpace(userSpaceParam, this.pathStack)
-          }).bindContextMenu(this.avatarLongPressMenu(post), ResponseType.LongPress)
-            .draggable(false)
-            .clickEffect(HeavyClickEffect)
-            .bindPopup(this.userTagPopupUid == post.uid, {
-              builder: (): void => {
-                this.userTagPopupContent()
-              },
-              placement: Placement.Bottom,
-              enableArrow: false,
-              radius: 16,
-              keyboardAvoidMode: KeyboardAvoidMode.DEFAULT,
-              onStateChange: (e) => {
-                if (!e.isVisible) {
-                  this.userTagPopupUid = ''
-                }
+              avatarSize: FontSizeEnum[this.appState.fontSize].vp40,
+              transitionIndex: this.generateAvatarTransKey(compIndex)
+            }).onClick(() => {
+              const userSpaceParam: UserSpaceParam = {
+                uid: post.uid,
+                username: post.username,
+                avatarTransitionIndex: this.generateAvatarTransKey(compIndex)
               }
-            })
-          Column() {
-            Row({ space: 12 }) {
-              Text(post.username)
-                .fontWeight(FontWeight.Medium)
-                .fontSize(FontSizeEnum[this.appState.fontSize].vp16)
-                .copyOption(this.appState.textCopyable ? CopyOptions.LocalDevice : CopyOptions.None)
-              if (this.appState.showCredit) {
-                UserCreditText(post.userCredit, this.appTheme, this.appState.fontSize)
-              }
-              if (post.uid == this.threadAuthorUid) {
-                Text('楼')
-                  .fontSize(FontSizeEnum[this.appState.fontSize].vp13)
-                  .opacity(0.7)
-                  .fontColor(this.appTheme.fontEmphasize)
-              }
-              Text('只看他').fontSize(FontSizeEnum[this.appState.fontSize].vp13).opacity(0.7)
-                .onClick(() => {
-                  const param: ThreadPostParam = {
-                    tid: this.pageParam.tid,
-                    fid: this.pageParam.fid,
-                    typeid: this.pageParam.typeid,
-                    subject: this.pageParam.subject,
-                    authorid: post.uid
+              openUserSpace(userSpaceParam, this.pathStack)
+            }).bindContextMenu(this.avatarLongPressMenu(post), ResponseType.LongPress)
+              .draggable(false)
+              .clickEffect(HeavyClickEffect)
+              .bindPopup(this.userTagPopupUid == post.uid, {
+                builder: (): void => {
+                  this.userTagPopupContent()
+                },
+                placement: Placement.Bottom,
+                enableArrow: false,
+                radius: 16,
+                keyboardAvoidMode: KeyboardAvoidMode.DEFAULT,
+                onStateChange: (e) => {
+                  if (!e.isVisible) {
+                    this.userTagPopupUid = ''
                   }
-                  openThreadPost(param, this.pathStack)
-                })
-            }.layoutWeight(1)
-            .alignSelf(ItemAlign.Stretch)
-            .alignItems(VerticalAlign.Center)
-
-            Text(formatRelativeTime(this.nowDate, post.timestamp))
-              .layoutWeight(1)
-              .fontSize(FontSizeEnum[this.appState.fontSize].vp16)
-              .alignSelf(ItemAlign.Stretch)
-              .fontColor($r('sys.color.font_tertiary'))
-          }.flexGrow(1)
-          .flexShrink(1)
-          .padding({ left: 12 })
-
-          Column() {
-            if (this.longScreenshotMode) {
-              Checkbox({ name: this.selectedPostKeyForShot(compIndex) })
-                .select(this.isPostSelectedForShot(compIndex))
-                .selectedColor(this.appTheme.fontEmphasize)
-                .width(28)
-                .height(28)
-                .onChange((checked: boolean) => {
-                  this.togglePostSelectForShot(post, compIndex, checked)
-                })
-            } else {
-              this.buildFloorNumber({
-                pid: post.pid,
-                floorNumber: this.getFloorNumber(compIndex),
-                menu: this.buildPostMenu(post, compIndex)
+                }
               })
-            }
-          }.alignItems(HorizontalAlign.Start)
-          .height('100%')
-        }.width('100%')
-        .height(50)
-        .margin({ bottom: 10 })
+            Column() {
+              Row({ space: 12 }) {
+                Text(post.username)
+                  .fontWeight(FontWeight.Medium)
+                  .fontSize(FontSizeEnum[this.appState.fontSize].vp16)
+                  .copyOption(this.appState.textCopyable ? CopyOptions.LocalDevice : CopyOptions.None)
+                if (this.appState.showCredit) {
+                  UserCreditText(post.userCredit, this.appTheme, this.appState.fontSize)
+                }
+                if (post.uid == this.threadAuthorUid) {
+                  Text('楼')
+                    .fontSize(FontSizeEnum[this.appState.fontSize].vp13)
+                    .opacity(0.7)
+                    .fontColor(this.appTheme.fontEmphasize)
+                }
+                Text('只看他').fontSize(FontSizeEnum[this.appState.fontSize].vp13).opacity(0.7)
+                  .onClick(() => {
+                    const param: ThreadPostParam = {
+                      tid: this.pageParam.tid,
+                      fid: this.pageParam.fid,
+                      typeid: this.pageParam.typeid,
+                      subject: this.pageParam.subject,
+                      authorid: post.uid
+                    }
+                    openThreadPost(param, this.pathStack)
+                  })
+              }.layoutWeight(1)
+              .alignSelf(ItemAlign.Stretch)
+              .alignItems(VerticalAlign.Center)
 
-        if ((this.tagMap.get(post.uid) ?? []).length > 0) {
-          Flex({ wrap: FlexWrap.Wrap }) {
-            ForEach(this.tagMap.get(post.uid), (tag: string) => {
-              Text(tag)
-                .fontSize(FontSizeEnum[this.appState.fontSize].vp14)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .padding({
-                  left: 8,
-                  right: 8,
-                  top: 3,
-                  bottom: 3
+              Text(formatRelativeTime(this.nowDate, post.timestamp))
+                .layoutWeight(1)
+                .fontSize(FontSizeEnum[this.appState.fontSize].vp16)
+                .alignSelf(ItemAlign.Stretch)
+                .fontColor($r('sys.color.font_tertiary'))
+            }.flexGrow(1)
+            .flexShrink(1)
+            .padding({ left: 12 })
+
+            Column() {
+              if (this.longScreenshotMode) {
+                Checkbox({ name: this.selectedPostKeyForShot(compIndex) })
+                  .select(this.isPostSelectedForShot(compIndex))
+                  .selectedColor(this.appTheme.fontEmphasize)
+                  .width(28)
+                  .height(28)
+                  .onChange((checked: boolean) => {
+                    this.togglePostSelectForShot(post, compIndex, checked)
+                  })
+              } else {
+                this.buildFloorNumber({
+                  pid: post.pid,
+                  floorNumber: this.getFloorNumber(compIndex),
+                  menu: this.buildPostMenu(post, compIndex)
                 })
-                .borderRadius(11)
-                .backgroundColor(this.appTheme.backgroundTertiary)
-                .margin({ right: 6, bottom: 6 })
-            })
+              }
+            }.alignItems(HorizontalAlign.Start)
+            .height('100%')
           }.width('100%')
-          .margin({ bottom: 6 })
-        }
+          .height(50)
+          .margin({ bottom: 10 })
 
+          if ((this.tagMap.get(post.uid) ?? []).length > 0) {
+            Flex({ wrap: FlexWrap.Wrap }) {
+              ForEach(this.tagMap.get(post.uid), (tag: string) => {
+                Text(tag)
+                  .fontSize(FontSizeEnum[this.appState.fontSize].vp14)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .padding({
+                    left: 8,
+                    right: 8,
+                    top: 3,
+                    bottom: 3
+                  })
+                  .borderRadius(11)
+                  .backgroundColor(this.appTheme.backgroundTertiary)
+                  .margin({ right: 6, bottom: 6 })
+              })
+            }.width('100%')
+            .margin({ bottom: 6 })
+          }
+
+        }
         if (!this.postHidden.has(post.pid) ||
           this.appState.hiddenPostDisplay == HiddenPostDisplay.visibleWithoutHiddenReason) {
           if (post.node.length > 0) {
             if (this.mdRenderShow.get(post.pid)) {
               this.buildPostContent(this.mdRendered.get(post.pid) ?? post.node, post.pid)
             } else {
-              this.buildPostContent(post.node, post.pid)
+              this.buildPostContent(part ?? post.node, post.pid)
             }
           } else if (this.postHidden.has(post.pid)) {
             this.buildPostContent(this.postHidden.get(post.pid) || [], post.pid)
@@ -2014,58 +2051,60 @@ struct SinglePostPage {
           }
         }
 
-        if (this.pageToLoad == 1 && compIndex == 0 && this.pollList.length > 0 &&
-          this.pageParam.authorid === undefined) {
-          PollPanel({
-            pollList: this.pollList,
-            pollInfo: this.pollInfo,
-            tid: this.pageParam.tid,
-            compTransitionId: 'Vote' + this.generateUniquePageKey(),
-            onPollRefreshed: (pollInfo: PollInfoVM, pollList: PollOptionVM[]) => {
-              this.pollInfo = pollInfo
-              this.pollList = pollList
-              this.pollForShot = {
-                pollInfo: pollInfo,
-                pollList: pollList
-              }
-            }
-          })
-        }
-
-        if (this.postAttachment.has(post.pid)) {
-          ForEach(Object.values(this.postAttachment.get(post.pid) || {}), (attach: Attachment) => {
-            if (!this.consumedAttachmentAid.has(attach.aid)) {
-              if (attach.isimage !== '0') {
-                if (!this.inlineAttachmentAid.has(attach.aid)) { // 已插入正文的图片附件不再于帖尾重复渲染
-                  Column() {
-                    ImageContainer({
-                      src: attachmentImageUrl(attach),
-                      lazyLoad: true,
-                      onImgClick: () => {
-                        this.openAttachmentImageViewer(post.pid, attachmentImageUrl(attach))
-                      }
-                    })
-                  }.width('100%')
-                  .margin({ top: 8 })
+        if (last) {
+          if (this.pageToLoad == 1 && compIndex == 0 && this.pollList.length > 0 &&
+            this.pageParam.authorid === undefined) {
+            PollPanel({
+              pollList: this.pollList,
+              pollInfo: this.pollInfo,
+              tid: this.pageParam.tid,
+              compTransitionId: 'Vote' + this.generateUniquePageKey(),
+              onPollRefreshed: (pollInfo: PollInfoVM, pollList: PollOptionVM[]) => {
+                this.pollInfo = pollInfo
+                this.pollList = pollList
+                this.pollForShot = {
+                  pollInfo: pollInfo,
+                  pollList: pollList
                 }
-              } else {
-                ThreadPostAttachmentItem({
-                  attach,
-                  appTheme: this.appTheme,
-                  fontSize: this.appState.fontSize
-                })
               }
-            }
-          }, (attach: Attachment) => attach.aid)
-        }
+            })
+          }
 
-        if (this.ratingPids.has(post.pid)) {
-          Divider().margin({ top: 20 })
-          PostRating({
-            pid: post.pid,
-            tid: this.pageParam.tid,
-            compTransitionId: this.generatePostRatingTransitionId(post.pid)
-          })
+          if (this.postAttachment.has(post.pid)) {
+            ForEach(Object.values(this.postAttachment.get(post.pid) || {}), (attach: Attachment) => {
+              if (!this.consumedAttachmentAid.has(attach.aid)) {
+                if (attach.isimage !== '0') {
+                  if (!this.inlineAttachmentAid.has(attach.aid)) { // 已插入正文的图片附件不再于帖尾重复渲染
+                    Column() {
+                      ImageContainer({
+                        src: attachmentImageUrl(attach),
+                        lazyLoad: true,
+                        onImgClick: () => {
+                          this.openAttachmentImageViewer(post.pid, attachmentImageUrl(attach))
+                        }
+                      })
+                    }.width('100%')
+                    .margin({ top: 8 })
+                  }
+                } else {
+                  ThreadPostAttachmentItem({
+                    attach,
+                    appTheme: this.appTheme,
+                    fontSize: this.appState.fontSize
+                  })
+                }
+              }
+            }, (attach: Attachment) => attach.aid)
+          }
+
+          if (this.ratingPids.has(post.pid)) {
+            Divider().margin({ top: 20 })
+            PostRating({
+              pid: post.pid,
+              tid: this.pageParam.tid,
+              compTransitionId: this.generatePostRatingTransitionId(post.pid)
+            })
+          }
         }
       }
     }
@@ -2077,12 +2116,35 @@ struct SinglePostPage {
       this.appTheme.backgroundSecondary)
     .padding({
       left: PostContentHorizontalPadding,
-      top: PostContentVerticalPadding,
-      bottom: PostContentVerticalPadding,
-      right: PostContentHorizontalPadding + (this.appState.postAlphabetIndexer ? 6 : 0)
+      top: first ? PostContentVerticalPadding : 0,
+      bottom: last ? PostContentVerticalPadding : 0,
+      right: PostContentHorizontalPadding + (this.appState.postAlphabetIndexer ? 10 : 0)
     })
     .hitTestBehavior(
       (deviceInfo.sdkApiVersion >= 20 && this.longScreenshotMode) ? HitTestMode.BLOCK_DESCENDANTS : HitTestMode.Default)
+  }
+
+  private useParts(post: PostViewModel): boolean {
+    return post.parts !== undefined && !this.blockList.has(post.uid) && !this.postHidden.has(post.pid)
+  }
+
+  @LocalBuilder
+  buildPostRow(post: PostViewModel, compIndex: number, part?: UIRootNode[], i: number = 0) {
+    Column() {
+      this.buildPost(post, compIndex, part, i == 0, !part || i == post.parts!.totalCount() - 1)
+      if (!part || i == post.parts!.totalCount() - 1) {
+        this.buildPostDivider()
+        if (this.pageToLoad == 1 && compIndex == 0 && this.pinnedPost !== undefined) {
+          this.buildPost(this.pinnedPost, PinnedPostFloorIndex)
+          this.buildPostDivider()
+        }
+      }
+    }.onClick(deviceInfo.sdkApiVersion >= 20 ? (() => {
+      // 长截图模式下 buildPost 阻止子节点命中，点击任一段都选择整楼。
+      if (this.longScreenshotMode) {
+        this.togglePostSelectForShot(post, compIndex, !this.isPostSelectedForShot(compIndex))
+      }
+    }) : undefined)
   }
 
   @LocalBuilder
@@ -2096,24 +2158,25 @@ struct SinglePostPage {
     Stack() {
       List({ scroller: this.scroller }) {
         LazyForEach(this.postDataSource, (post: PostViewModel, compIndex: number) => {
-          ListItem() {
-            Column() {
-              this.buildPost(post, compIndex)
-              this.buildPostDivider()
-              if (this.pageToLoad == 1 && compIndex == 0 && this.pinnedPost !== undefined) {
-                this.buildPost(this.pinnedPost, PinnedPostFloorIndex)
-                this.buildPostDivider()
-              }
-            }.onClick(deviceInfo.sdkApiVersion >= 20 ? (() => {
-              // buildPost内用BLOCK_DESCENDANTS阻塞了自身及子的hit test，配合这里实现点击长截图模式下整个回帖区域可选中。这个api since 20。
-              if (this.longScreenshotMode) {
-                this.togglePostSelectForShot(post, compIndex, !this.isPostSelectedForShot(compIndex))
-              }
-            }) : undefined)
+          if (this.useParts(post)) {
+            ListItemGroup() {
+              LazyForEach(post.parts!, (part: UIRootNode[], i: number) => {
+                ListItem() {
+                  this.buildPostRow(post, compIndex, part, i)
+                }
+              }, (part: UIRootNode[], i: number) => i.toString())
+            }
+            .onSizeChange((_, size) => {
+              this.postHeights.set(post.pid, Number(size.height))
+            })
+          } else {
+            ListItem() {
+              this.buildPostRow(post, compIndex)
+            }
+            .onSizeChange((_, size) => {
+              this.postHeights.set(post.pid, Number(size.height))
+            })
           }
-          .onSizeChange((_, size) => {
-            this.postHeights.set(post.pid, Number(size.height))
-          })
         }, (post: PostViewModel, index: number) => this.postStringify.get(post.pid) + index.toString())
         ListItem() {
           Stack({ alignContent: Alignment.Top }) {

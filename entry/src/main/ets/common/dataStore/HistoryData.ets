@@ -14,6 +14,7 @@ enum COLUMN {
   pid = 'pid',
   page = 'page',
   item_index = 'item_index',
+  part_index = 'part_index', // -1 表示整楼，否则 item_offset 相对于该段顶部
   item_offset = 'item_offset',
   outer_offset = 'outer_offset',
   date = 'date',
@@ -35,6 +36,7 @@ function createTableSQL(uid = CURR_USER) {
       ${COLUMN.pid} INTEGER,
       ${COLUMN.page} INTEGER,
       ${COLUMN.item_index} INTEGER DEFAULT 0,
+      ${COLUMN.part_index} INTEGER DEFAULT -1,
       ${COLUMN.item_offset} REAL DEFAULT 0,
       ${COLUMN.outer_offset} REAL DEFAULT 0,
       ${COLUMN.date} INTEGER,
@@ -74,10 +76,10 @@ async function ensureHistoryTable(uid = CURR_USER) {
     const columns = await dbEngine!.querySql(`SELECT * FROM ${table} LIMIT 0`)
     const names = columns.columnNames
     columns.close()
-    for (const column of [COLUMN.item_index, COLUMN.item_offset, COLUMN.outer_offset]) {
+    for (const column of [COLUMN.item_index, COLUMN.part_index, COLUMN.item_offset, COLUMN.outer_offset]) {
       if (!names.includes(column)) {
-        const type = column == COLUMN.item_index ? 'INTEGER' : 'REAL'
-        await dbEngine!.executeSql(`ALTER TABLE ${table} ADD COLUMN ${column} ${type} DEFAULT 0`)
+        const type = column == COLUMN.item_index || column == COLUMN.part_index ? 'INTEGER' : 'REAL'
+        await dbEngine!.executeSql(`ALTER TABLE ${table} ADD COLUMN ${column} ${type} DEFAULT ${column == COLUMN.part_index ? -1 : 0}`)
       }
     }
   } catch (err) {
@@ -99,6 +101,7 @@ export interface ViewHistoryItem {
   [COLUMN.date]: number,
   [COLUMN.reply]: number,
   [COLUMN.item_index]?: number,
+  [COLUMN.part_index]?: number,
   [COLUMN.item_offset]?: number,
   [COLUMN.outer_offset]?: number,
   [COLUMN.page]: number
@@ -116,6 +119,7 @@ async function insertViewHistory(history: ViewHistoryItem, uid = CURR_USER) {
     [COLUMN.date]: history.date,
     [COLUMN.reply]: history.reply,
     [COLUMN.item_index]: history.item_index ?? 0,
+    [COLUMN.part_index]: history.part_index ?? -1,
     [COLUMN.item_offset]: history.item_offset ?? 0,
     [COLUMN.outer_offset]: history.outer_offset ?? 0,
     [COLUMN.page]: history.page
@@ -137,6 +141,7 @@ function resultSetToViewHistory(resultSet: relationalStore.ResultSet) {
     date: date,
     reply: reply,
     item_index: resultSet.getLong(resultSet.getColumnIndex(COLUMN.item_index)),
+    part_index: resultSet.getLong(resultSet.getColumnIndex(COLUMN.part_index)),
     item_offset: resultSet.getDouble(resultSet.getColumnIndex(COLUMN.item_offset)),
     outer_offset: resultSet.getDouble(resultSet.getColumnIndex(COLUMN.outer_offset)),
     page: page

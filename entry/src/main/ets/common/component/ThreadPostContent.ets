@@ -747,6 +747,55 @@ export class PostRenderItem {
   images?: GridImage[] = undefined
 }
 
+// 120 Hz 真机上，约 300 字的中英混排可在一次列表预加载内完成。
+// 分段号会写入阅读历史；屏幕宽度、字体和行距变化不应改变边界。
+export const LONG_POST_TEXT_LENGTH = 1600
+const PART_TARGET = 288
+const PART_MIN = 128
+
+// 只在长正文已有的硬换行处分段，保留原始节点供搜索、自由复制、长截图使用。
+export function splitPostText(nodes: UIRootNode[]): UIRootNode[][] {
+  const parts: UIRootNode[][] = []
+  let part: UIRootNode[] = []
+  for (const root of nodes) {
+    if (root.type != UINodeName.Text) {
+      part.push(root)
+      continue
+    }
+    let block: GeneralNode[] = []
+    for (const node of root.block) {
+      const text = node.content
+      if (node.name != UINodeName.Text || node.styleControl.href || text.length < LONG_POST_TEXT_LENGTH) {
+        block.push(node)
+        continue
+      }
+      let start = 0
+      while (text.length - start > PART_TARGET + PART_MIN) {
+        let end = text.lastIndexOf('\n', start + PART_TARGET)
+        if (end < start + PART_MIN) {
+          // 超长单行不能硬切；继续寻找下一处换行，后面的段落仍可按需加载。
+          end = text.indexOf('\n', start + PART_TARGET)
+          if (end < 0 || text.length - end <= PART_MIN) {
+            break
+          }
+        }
+        block.push(new GeneralNode(node.name, text.slice(start, end), node.attribute).style(node.styleControl))
+        part.push({ type: root.type, block, textAlign: root.textAlign })
+        parts.push(part)
+        part = []
+        block = []
+        start = end + 1
+      }
+      block.push(new GeneralNode(node.name, text.slice(start), node.attribute).style(node.styleControl))
+    }
+    part.push({ type: root.type, block, textAlign: root.textAlign })
+  }
+  if (parts.length > 0 && part.length > 0) {
+    parts.push(part)
+  }
+  return parts
+}
+
 function isImageOnlyBlock(node: UIRootNode): boolean {
   if (node.type != UINodeName.Div || node.block.length == 0) {
     return false
