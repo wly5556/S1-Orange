@@ -14,6 +14,7 @@ export struct OuterScroller {
 
   @BuilderParam contentBuilder: () => void = this.blankBuilder
   scroller: Scroller = new Scroller()
+  scrollBar: BarState = BarState.Off
   atTop: boolean = true
   onEnterAndLeaveTop: (atTop: boolean) => void = () => {
   }
@@ -46,7 +47,7 @@ export struct OuterScroller {
     .onScrollStop(() => this.reportPos())
     .onScrollEdge(() => this.reportPos())
     .edgeEffect(EdgeEffect.None)
-    .scrollBar(BarState.Off)
+    .scrollBar(this.scrollBar)
     .width('100%')
     .height('100%')
   }
