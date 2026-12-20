@@ -804,6 +804,46 @@ function placeholderTextPiece(source: GeneralNode, text: string): GeneralNode {
   return node
 }
 
+/** 占位符落在非节点字段（如链接 href）时不能还原成节点，只还原成原节点的文本 */
+function placeholderPlainText(node: GeneralNode): string {
+  if (node.content.length > 0) {
+    return node.content
+  }
+  return node.styleControl.href ?? ''
+}
+
+function restorePlaceholderString(text: string, originals: GeneralNode[]): string {
+  if (!text.includes(INLINE_PLACEHOLDER_OPEN)) {
+    return text
+  }
+  const parts: string[] = []
+  let cursor = 0
+  while (cursor < text.length) {
+    const open = text.indexOf(INLINE_PLACEHOLDER_OPEN, cursor)
+    if (open < 0) {
+      break
+    }
+    const close = text.indexOf(INLINE_PLACEHOLDER_CLOSE, open + 1)
+    if (close < 0) {
+      break
+    }
+    if (open > cursor) {
+      parts.push(text.slice(cursor, open))
+    }
+    const index = parseInt(text.slice(open + 1, close), 36)
+    if (isNaN(index) || index < 0 || index >= originals.length) {
+      parts.push(text.slice(open, close + 1))
+    } else {
+      parts.push(placeholderPlainText(originals[index]))
+    }
+    cursor = close + 1
+  }
+  if (cursor < text.length) {
+    parts.push(text.slice(cursor))
+  }
+  return parts.join('')
+}
+
 /** 把 Text 节点里的占位符替换回原始内联节点，必要时把该 Text 拆成多段 */
 function splitPlaceholderText(node: GeneralNode, originals: GeneralNode[], out: GeneralNode[]): void {
   const content = node.content
@@ -843,6 +883,13 @@ function restoreInlineNodes(nodes: GeneralNode[], originals: GeneralNode[]): Gen
     }
     if (node.nestedGeneralNode) {
       node.nestedGeneralNode = restoreInlineNodes(node.nestedGeneralNode, originals)
+    }
+    const href = node.styleControl.href
+    if (href !== undefined) {
+      node.styleControl.href = restorePlaceholderString(href, originals)
+    }
+    if (node.name != UINodeName.Text && node.content.includes(INLINE_PLACEHOLDER_OPEN)) {
+      node.content = restorePlaceholderString(node.content, originals)
     }
     if (node.name != UINodeName.Text || !node.content.includes(INLINE_PLACEHOLDER_OPEN)) {
       result.push(node)
