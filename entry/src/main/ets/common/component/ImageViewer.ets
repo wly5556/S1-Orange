@@ -1,7 +1,6 @@
 import { common } from '@kit.AbilityKit'
 import { AniSpeed, HeavyClickEffect, SpringCurve } from '../Animation'
 import { ImageContainer, RectSize } from './ImageContainer'
-import { LoadingIcon } from './LoadingIcon'
 import { PageIndexDataSource } from './SwipePageViewer'
 import { AppThemeColor } from '../theme/basic/basic'
 import { themeColorDark } from '../theme/basic/dark'
@@ -562,9 +561,6 @@ export struct ImageViewer {
       Swiper() {
         LazyForEach(this.dataSource, (pageIndex: number, compIndex: number) => {
           Stack() {
-            if (!this.imgLoaded[compIndex] && !this.imgLoadFailed[compIndex]) {
-              LoadingIcon({ iconSize: 64 })
-            }
             ImageContainer({
               src: this.param.urls[compIndex],
               usedByImageViewer: true,
@@ -654,7 +650,7 @@ export struct ImageViewer {
             this.panning = false
           }))
           .onGestureJudgeBegin((gestureInfo: GestureInfo, event: BaseGestureEvent) => {
-            if (this.exiting || this.imgLoadFailed[this.swiperIndex]) {
+            if (this.exiting || !this.imgLoaded[this.swiperIndex] || this.imgLoadFailed[this.swiperIndex]) {
               return GestureJudgeResult.REJECT
             }
             if (gestureInfo.type == GestureControl.GestureType.PAN_GESTURE) {

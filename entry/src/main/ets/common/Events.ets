@@ -4,6 +4,7 @@ export enum Event {
   OpenLoginDialog = 'EventOpenLoginDialog',
   LightModeThemeSwitched = 'EventLightModeThemeSwitched',
   OpenImageViewer = 'EventOpenImageViewer',
+  ViewerImageLoaded = 'EventViewerImageLoaded',
   ReturnToHomePage = "EventReturnToHomePage",
   WantWithUri = "EventWantWithUri",
   OpenGotoThreadDialog = "EventOpenGotoThreadDialog",

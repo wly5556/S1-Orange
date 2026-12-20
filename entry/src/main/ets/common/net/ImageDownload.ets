@@ -43,6 +43,8 @@ export async function downloadImage(src: string, headers?: Record<string, Object
       header: headers,
       method: http.RequestMethod.GET,
       expectDataType: http.HttpDataType.ARRAY_BUFFER,
+      // 部分 CDN 的 HTTP/2 响应不带 Content-Length，会拿不到总大小和 dataReceiveProgress
+      usingProtocol: http.HttpProtocol.HTTP1_1,
       connectTimeout: 60000,
       readTimeout: 30000
     })

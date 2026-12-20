@@ -4,6 +4,7 @@ import { common } from '@kit.AbilityKit'
 import { PreferenceState } from '../../pages/NavProvider/NavigationPage'
 import { FontSizeEnum } from '../fontSize/FontSizeEnum'
 import { markImageViewerTransitionFromClick } from './ImageViewer'
+import { LoadingIcon } from './LoadingIcon'
 import { ImageDownloadIndicator } from './ImageDownloadIndicator'
 import { downloadImage } from '../net/ImageDownload'
 import { imageRequestHeaders } from '../net/ImageHeader'
@@ -14,6 +15,8 @@ import { encodeThumbHashFromFile, getPlaceholderPixelMap } from '../ThumbHash'
 import { encodeThumbHashTask } from '../ThumbHashTask'
 import { taskpool } from '@kit.ArkTS'
 import { image } from '@kit.ImageKit'
+import { Event } from '../Events'
+import { themeColorDark } from '../theme/basic/dark'
 import { PropKey } from '../Constants'
 import { AniSpeed } from '../Animation'
 
@@ -74,6 +77,13 @@ export struct ImageContainer {
   @Consume appState: PreferenceState
   @StorageProp(PropKey.autoLoadImages) @Watch('policyChanged') autoLoadImages: boolean = false
   @State requested: boolean = false
+  @State cacheMiss: boolean = false
+  private waitingHub?: common.EventHub
+  private readonly onViewerImageLoaded = (src: string): void => {
+    if (this.src == src && this.cacheOnly() && this.cacheMiss) {
+      this.updateOption()
+    }
+  }
   @State imageUrl: string = ''
   @State option?: ImageKnifeOption = undefined
   @State loadComplete: boolean = false
@@ -93,7 +103,7 @@ export struct ImageContainer {
   retry: number = 0
   usedByImageViewer: boolean = false
   // 仅查看器：入场转场动画结束后才按原图（不降采样）解码，动画期间与普通预览一样按显示区域尺寸降采样
-  @Prop @Watch('updateOption') fullResolution: boolean = false
+  @Prop @Watch('fullResolutionChanged') fullResolution: boolean = false
   @Prop imgHeight: number | string = 100 * FontSizeEnum[this.appState.fontSize].ratio
   @Prop imgWidth: number | string = '100%'
   lazyLoad: boolean = true
@@ -128,7 +138,9 @@ export struct ImageContainer {
 
   aboutToDisappear(): void {
     this.teardownFadeKey += 1
+    this.stopWaiting()
     imageBackgroundGuard.unregister(this.guardId)
+    this.guardId = -1
   }
 
   // 非瀑布流/非查看器：首次测量到父级可用宽度时就按缓存尺寸定好占位大小，避免加载后宽高跳变
@@ -221,19 +233,28 @@ export struct ImageContainer {
   }
 
   private cacheOnly(): boolean {
-    return !this.autoLoadImages && !this.requested && !this.usedByImageViewer &&
+    return !this.autoLoadImages && !this.requested &&
       (this.src.startsWith('https://') || this.src.startsWith('http://'))
   }
 
   private setSource(url: string): void {
     this.imageUrl = url
+    this.cacheMiss = false
     this.updateOption()
   }
 
   policyChanged(): void {
-    if (!this.requested && !this.usedByImageViewer && !this.loadComplete && this.imageUrl) {
+    if (!this.requested && !this.loadComplete && this.imageUrl) {
+      this.cacheMiss = false
       this.updateOption()
     }
+  }
+
+  private fullResolutionChanged(): void {
+    if (this.cacheOnly() || this.loadFailed) {
+      return
+    }
+    this.updateOption()
   }
 
   private requestImage(): void {
@@ -244,7 +265,15 @@ export struct ImageContainer {
     this.setSource(this.src)
   }
 
+  private stopWaiting(): void {
+    if (this.waitingHub) {
+      this.waitingHub.off(Event.ViewerImageLoaded, this.onViewerImageLoaded)
+      this.waitingHub = undefined
+    }
+  }
+
   updateOption(): void {
+    this.stopWaiting()
     if (!this.imageUrl) {
       this.option = undefined
       return
@@ -262,7 +291,15 @@ export struct ImageContainer {
     option.objectFit = ImageFit.Contain
     option.onLoadListener = {
       onLoadFailed: (err: string, request?: ImageKnifeRequest) => {
-        if (cacheOnly || this.option !== option || this.cacheOnly()) {
+        if (this.option !== option) {
+          return
+        }
+        if (cacheOnly) {
+          this.cacheMiss = true
+          if (!this.usedByImageViewer && this.guardId >= 0 && !this.waitingHub) {
+            this.waitingHub = this.getUIContext().getHostContext()?.eventHub
+            this.waitingHub?.on(Event.ViewerImageLoaded, this.onViewerImageLoaded)
+          }
           return
         }
         // 被 WAF 拦下时返回的是 200 + 挑战页，会被当成图片落盘；不删掉的话每次重试都读同一份坏缓存
@@ -293,6 +330,9 @@ export struct ImageContainer {
       }
       // 给ImageKnifeComponent用auto height在显示动图的时候，会按height 100%来处理，而不是自适应图片高度
       // 暂时二次设置图片高度
+      if (this.usedByImageViewer && this.requested && !this.loadComplete) {
+        this.getUIContext().getHostContext()?.eventHub.emit(Event.ViewerImageLoaded, this.src)
+      }
       this.loadComplete = true
       this.retryHint = ''
       if (imageSize) {
@@ -317,7 +357,18 @@ export struct ImageContainer {
 
   build() {
     Stack() {
-      if ((!this.loadComplete && !this.usedByImageViewer) || this.loadFailed || this.teardownFading) {
+      if (this.usedByImageViewer && !this.loadComplete && !this.loadFailed) {
+        if (!this.cacheOnly()) {
+          LoadingIcon({ iconSize: 64 })
+        } else if (this.cacheMiss) {
+          Button('加载此图片')
+            .fontSize(FontSizeEnum[this.appState.fontSize].vp16)
+            .fontColor(themeColorDark.fontPrimary)
+            .backgroundColor(themeColorDark.backgroundTertiary)
+            .zIndex(1)
+            .onClick(() => this.requestImage())
+        }
+      } else if (!this.loadComplete || this.loadFailed || this.teardownFading) {
         Stack() {
           if (!this.cacheOnly() && this.placeholderPixelMap !== undefined && !this.loadFailed) {
             Image(this.placeholderPixelMap)
@@ -377,20 +428,18 @@ export struct ImageContainer {
       if (this.option && !this.loadFailed) {
         ImageKnifeComponent({
           imageKnifeOption: this.option
-        }).onClick(this.onImgClick ? (e) => {
-          if (this.cacheOnly() && !this.loadComplete) {
-            this.requestImage()
-            return
-          }
-          // 先记录锚点并标记有效，再打开查看器。
-          // 若先 onImgClick ，会导致查看器读到未标记的 valid=false，冷启动首次入场动画丢失位移。
-          markImageViewerTransitionFromClick(e)
-          this.onImgClick && this.onImgClick()
-        } : undefined)
-          .hitTestBehavior(this.onImgClick && (!this.cacheOnly() || this.loadComplete) ? undefined : HitTestMode.None)
+        })
+          .hitTestBehavior(HitTestMode.None)
           .opacity(this.imageFadeOpacity)
       }
-    }.alignContent(Alignment.TopStart)
+    }.alignContent(this.usedByImageViewer ? Alignment.Center : Alignment.TopStart)
+    // 缓存命中后图片子组件可能沿用创建时的命中策略，由外层按点击时的状态处理。
+    .onClick(this.onImgClick ? (e: ClickEvent) => {
+      if (this.loadComplete && !this.loadFailed) {
+        markImageViewerTransitionFromClick(e)
+        this.onImgClick?.()
+      }
+    } : undefined)
     .height(this.imgHeight)
     .width(this.loadFailed ? (this.usedByImageViewer ? 'auto' : '100%') : this.imgWidth)
     .onAreaChange((oldValue, newValue) => {
