@@ -1,4 +1,5 @@
-import { ImageKnife, ImageKnifeComponent } from '@ohos/imageknife'
+import { PropKey } from '../Constants'
+import { ImageKnife, ImageKnifeComponent, ImageKnifeOption } from '@ohos/imageknife'
 import { URL } from '../../api/base'
 import { taskpool } from '@kit.ArkTS'
 import { AvatarTtlDay } from './preference/AvatarCachePref'
@@ -74,90 +75,103 @@ export function initAvatarCacheState() {
 
 @Component
 export struct Avatar {
-  @State imageSrc: string = ''
-  avatarUrl: string = ''
+  @StorageProp(PropKey.autoLoadImages) @Watch('policyChanged') autoLoadImages: boolean = false
+  @State option?: ImageKnifeOption = undefined
+  private visible: boolean = false
   @State hideDefaultAvatar: boolean = false
   @Prop @Watch('uidChanged') uid: string = ''
   avatarSize: number = 40
   @Prop square: boolean = false
   transitionIndex: string = ''
   reloadCtrl: ReloadController = new ReloadController()
-  cacheInfo?: CacheInfo
+  onMissingChanged?: (missing: boolean) => void
   avatarLoaded: (url: string) => void = () => {
   }
 
   aboutToAppear(): void {
     this.reloadCtrl.reload = (): void => {
-      this.load(true)
+      this.reloadAvatar()
     }
-    this.load()
   }
 
-  uidChanged() {
-    this.load()
-    this.imageSrc = this.avatarUrl
+  uidChanged(): void {
+    this.hideDefaultAvatar = false
+    this.option = undefined
+    if (this.visible) {
+      this.loadAvatar()
+    }
   }
 
-  async load(removeCache: boolean = false) {
-    this.cacheInfo = cacheMap.get(this.uid)
-    if (removeCache && this.cacheInfo != undefined) {
-      if (this.cacheInfo.type = AvatarType.CACHED) {
-        const knife: ImageKnife = ImageKnife.getInstance()
-        const avatarUrl = avatarPath(this.uid)
-        knife.removeMemoryCache(avatarUrl)
-        knife.removeFileCache(avatarUrl)
-        cacheMap.delete(avatarUrl)
-      }
-      this.cacheInfo = undefined
-      this.imageSrc = ''
-      this.hideDefaultAvatar = false
-      await waitFor(50)
+  policyChanged(): void {
+    if (this.visible && !this.hideDefaultAvatar) {
+      this.loadAvatar()
     }
-    if (this.uid.length > 0) {
-      if (this.cacheInfo == undefined) {
-        this.avatarUrl = avatarPath(this.uid)
-        this.hideDefaultAvatar = false
-      } else {
-        if (this.cacheInfo.type == AvatarType.NO_AVATAR) {
-          this.avatarUrl = ''
-          this.hideDefaultAvatar = false
-        } else if (this.cacheInfo.type = AvatarType.CACHED) {
-          this.avatarUrl = avatarPath(this.uid)
+  }
+
+  private async reloadAvatar(): Promise<void> {
+    const uid = this.uid
+    if (!uid) {
+      return
+    }
+    this.option = undefined
+    this.hideDefaultAvatar = false
+    if (cacheMap.get(uid)?.type == AvatarType.CACHED) {
+      const knife = ImageKnife.getInstance()
+      const url = avatarPath(uid)
+      knife.removeMemoryCache(url)
+      knife.removeFileCache(url)
+    }
+    cacheMap.delete(uid)
+    await waitFor(50)
+    if (uid == this.uid) {
+      this.loadAvatar(true)
+    }
+  }
+
+  private loadAvatar(requested: boolean = false): void {
+    const uid = this.uid
+    if (!uid || cacheMap.get(uid)?.type == AvatarType.NO_AVATAR) {
+      return
+    }
+    const url = avatarPath(uid)
+    const option = new ImageKnifeOption()
+    option.loadSrc = url
+    option.objectFit = ImageFit.Cover
+    option.priority = taskpool.Priority.LOW
+    option.onlyRetrieveFromCache = !this.autoLoadImages && !requested
+    option.onLoadListener = {
+      onLoadSuccess: () => {
+        if (this.option === option) {
           this.hideDefaultAvatar = true
+          this.avatarLoaded(url)
+          putCacheInfo(uid, AvatarType.CACHED)
+        }
+      },
+      onLoadFailed: (err: string) => {
+        if (this.option !== option) {
+          return
+        }
+        if (!option.onlyRetrieveFromCache && err.includes('404')) {
+          putCacheInfo(uid, AvatarType.NO_AVATAR)
+          this.onMissingChanged?.(false)
+        } else if (!this.autoLoadImages) {
+          this.onMissingChanged?.(true)
         }
       }
-    } else {
-      this.avatarUrl = ''
-      this.hideDefaultAvatar = false
     }
+    this.option = option
   }
 
   build() {
     Stack() {
-      ImageKnifeComponent({
-        imageKnifeOption: {
-          loadSrc: this.imageSrc,
-          objectFit: ImageFit.Cover,
-          priority: taskpool.Priority.LOW,
-          onLoadListener: {
-            onLoadSuccess: () => {
-              this.hideDefaultAvatar = true
-              this.avatarLoaded(this.imageSrc)
-              putCacheInfo(this.uid, AvatarType.CACHED)
-            },
-            onLoadFailed: (err) => {
-              if (err.includes('404')) { // 未命中缓存也会触发load failed，但是只有http 404 message才说明用户用的默认头像
-                putCacheInfo(this.uid, AvatarType.NO_AVATAR)
-              }
-            }
-          }
-        }
-      })
-        .height(this.avatarSize)
-        .width(this.avatarSize)
-        .opacity(this.hideDefaultAvatar ? 1 : 0)
-        .animation({ duration: AniSpeed.ms120 })
-        .draggable(false)
+      if (this.option) {
+        ImageKnifeComponent({ imageKnifeOption: this.option })
+          .height(this.avatarSize)
+          .width(this.avatarSize)
+          .opacity(this.hideDefaultAvatar ? 1 : 0)
+          .animation({ duration: AniSpeed.ms120 })
+          .draggable(false)
+      }
       if (!this.hideDefaultAvatar) {
         Image($r("app.media.avatar_base"))
           .height(this.avatarSize)
@@ -166,9 +180,12 @@ export struct Avatar {
           .draggable(false)
       }
     }
-    .onVisibleAreaChange([0.02, 1], () => {
-      if (this.imageSrc.length == 0) {
-        this.imageSrc = this.avatarUrl
+    .onVisibleAreaChange([0.02, 1], (_, ratio) => {
+      this.visible = ratio > 0
+      if (this.visible && !this.option) {
+        this.loadAvatar()
+      } else if (!this.visible && !this.hideDefaultAvatar && this.option?.onlyRetrieveFromCache) {
+        this.option = undefined
       }
     })
     .borderRadius(this.square ? 4 : this.avatarSize / 2)

@@ -14,6 +14,7 @@ import { encodeThumbHashFromFile, getPlaceholderPixelMap } from '../ThumbHash'
 import { encodeThumbHashTask } from '../ThumbHashTask'
 import { taskpool } from '@kit.ArkTS'
 import { image } from '@kit.ImageKit'
+import { PropKey } from '../Constants'
 import { AniSpeed } from '../Animation'
 
 export interface RectSize {
@@ -71,7 +72,10 @@ export const imageBackgroundGuard = new ImageBackgroundGuard()
 @Component
 export struct ImageContainer {
   @Consume appState: PreferenceState
+  @StorageProp(PropKey.autoLoadImages) @Watch('policyChanged') autoLoadImages: boolean = false
+  @State requested: boolean = false
   @State imageUrl: string = ''
+  @State option?: ImageKnifeOption = undefined
   @State loadComplete: boolean = false
   @State loadFailed: boolean = false
   @State retryHint: string = ''
@@ -89,7 +93,7 @@ export struct ImageContainer {
   retry: number = 0
   usedByImageViewer: boolean = false
   // 仅查看器：入场转场动画结束后才按原图（不降采样）解码，动画期间与普通预览一样按显示区域尺寸降采样
-  @Prop fullResolution: boolean = false
+  @Prop @Watch('updateOption') fullResolution: boolean = false
   @Prop imgHeight: number | string = 100 * FontSizeEnum[this.appState.fontSize].ratio
   @Prop imgWidth: number | string = '100%'
   lazyLoad: boolean = true
@@ -104,16 +108,14 @@ export struct ImageContainer {
 
   aboutToAppear(): void {
     if (!this.lazyLoad) {
-      if (this.imageUrl != this.src) {
-        this.imageUrl = this.src
-      }
+      this.setSource(this.src)
     }
     if (!this.usedByImageViewer) {
       const cached = queryImageSize(this.src)
       if (cached) {
         this.imgSize = { w: cached.w, h: cached.h }
       }
-      if (cached?.hash !== undefined) {
+      if (!this.cacheOnly() && cached?.hash !== undefined) {
         this.placeholderPixelMap = getPlaceholderPixelMap(this.src, cached.hash)
       }
     }
@@ -218,16 +220,51 @@ export struct ImageContainer {
     }
   }
 
-  // ImageKnifeComponent 通过 @ObjectLink 接收 @Observed 实例。
-  private createImageOption(): ImageKnifeOption {
+  private cacheOnly(): boolean {
+    return !this.autoLoadImages && !this.requested && !this.usedByImageViewer &&
+      (this.src.startsWith('https://') || this.src.startsWith('http://'))
+  }
+
+  private setSource(url: string): void {
+    this.imageUrl = url
+    this.updateOption()
+  }
+
+  policyChanged(): void {
+    if (!this.requested && !this.usedByImageViewer && !this.loadComplete && this.imageUrl) {
+      this.updateOption()
+    }
+  }
+
+  private requestImage(): void {
+    this.retry = 0
+    this.retryHint = ''
+    this.loadFailed = false
+    this.requested = true
+    this.setSource(this.src)
+  }
+
+  updateOption(): void {
+    if (!this.imageUrl) {
+      this.option = undefined
+      return
+    }
     const option = new ImageKnifeOption()
-    option.headerOption = imageRequestHeaders(this.imageUrl)
+    const cacheOnly = this.cacheOnly()
     option.loadSrc = encodeURI(this.imageUrl)
-    option.customGetImage = this.retry >= NO_PROXY_FROM_RETRY ? customGetImageNoProxy :
-      (this.showDownloadProgress() ? customGetImageWithProgress : undefined)
+    option.onlyRetrieveFromCache = cacheOnly
+    // ImageKnife 的自定义下载器优先于 onlyRetrieveFromCache，查本地缓存时不能设置。
+    if (!cacheOnly) {
+      option.headerOption = imageRequestHeaders(this.imageUrl)
+      option.customGetImage = this.retry >= NO_PROXY_FROM_RETRY ? customGetImageNoProxy :
+        (this.showDownloadProgress() ? customGetImageWithProgress : undefined)
+    }
     option.objectFit = ImageFit.Contain
     option.onLoadListener = {
       onLoadFailed: (err: string, request?: ImageKnifeRequest) => {
+        if (cacheOnly || this.option !== option || this.cacheOnly()) {
+          return
+        }
         // 被 WAF 拦下时返回的是 200 + 挑战页，会被当成图片落盘；不删掉的话每次重试都读同一份坏缓存
         dropFileCache(encodeURI(this.imageUrl))
         if (this.retry >= MAX_RETRY) {
@@ -239,9 +276,9 @@ export struct ImageContainer {
           this.retryHint = this.retry >= NO_PROXY_FROM_RETRY
             ? '网络异常\n\n重试2次'
             : '网络异常\n\n重试1次'
-          this.imageUrl = ''
+          this.setSource('')
           setTimeout(() => {
-            this.imageUrl = this.src
+            this.setSource(this.src)
           }, 10)
         }
       }
@@ -251,6 +288,9 @@ export struct ImageContainer {
       ? DownsampleStrategy.NONE
       : DownsampleStrategy.FIT_CENTER_QUALITY
     option.onComplete = (imageSize) => {
+      if (this.option !== option) {
+        return
+      }
       // 给ImageKnifeComponent用auto height在显示动图的时候，会按height 100%来处理，而不是自适应图片高度
       // 暂时二次设置图片高度
       this.loadComplete = true
@@ -267,7 +307,7 @@ export struct ImageContainer {
         this.resize(imageSize.componentWidth)
       }
     }
-    return option
+    this.option = option
   }
 
   private showDownloadProgress(): boolean {
@@ -279,7 +319,7 @@ export struct ImageContainer {
     Stack() {
       if ((!this.loadComplete && !this.usedByImageViewer) || this.loadFailed || this.teardownFading) {
         Stack() {
-          if (this.placeholderPixelMap !== undefined && !this.loadFailed) {
+          if (!this.cacheOnly() && this.placeholderPixelMap !== undefined && !this.loadFailed) {
             Image(this.placeholderPixelMap)
               .objectFit(ImageFit.Cover)
               .width('100%')
@@ -287,7 +327,15 @@ export struct ImageContainer {
               .borderRadius(5)
           }
           Column({ space: 4 }) {
-            if (this.loadFailed) {
+            if (this.cacheOnly() && !this.teardownFading) {
+              Image($r('app.media.picture'))
+                .width(FontSizeEnum[this.appState.fontSize].vp28)
+                .height(FontSizeEnum[this.appState.fontSize].vp28)
+                .fillColor($r('sys.color.font_secondary'))
+              Text('待加载')
+                .fontSize(FontSizeEnum[this.appState.fontSize].vp12)
+                .fontColor($r('sys.color.font_secondary'))
+            } else if (this.loadFailed) {
               Text('图片加载失败').opacity(.6).fontSize(FontSizeEnum[this.appState.fontSize].vp12)
               Image($r('app.media.face_253_akarin'))
                 .width(FontSizeEnum[this.appState.fontSize].vp40)
@@ -309,8 +357,13 @@ export struct ImageContainer {
           .width('100%')
           .height('100%')
         }
+        .zIndex(this.cacheOnly() ? 1 : 0)
         .onClick(e => {
-          openInBrowser(getContext(this) as common.UIAbilityContext, this.imageUrl)
+          if (this.cacheOnly()) {
+            this.requestImage()
+          } else {
+            openInBrowser(getContext(this) as common.UIAbilityContext, this.imageUrl)
+          }
         })
         .width(this.fillByKnownSize() ? '100%' : 100 * FontSizeEnum[this.appState.fontSize].ratio)
         .height(this.fillByKnownSize() ? '100%' : 90 * FontSizeEnum[this.appState.fontSize].ratio)
@@ -321,16 +374,20 @@ export struct ImageContainer {
         .backgroundColor(this.loadFailed ? (this.usedByImageViewer ? '#ffdbdbdb' : '#5F808080') : '#7F808080')
         .borderRadius(5)
       }
-      if (this.imageUrl && !this.loadFailed) {
+      if (this.option && !this.loadFailed) {
         ImageKnifeComponent({
-          imageKnifeOption: this.createImageOption()
+          imageKnifeOption: this.option
         }).onClick(this.onImgClick ? (e) => {
+          if (this.cacheOnly() && !this.loadComplete) {
+            this.requestImage()
+            return
+          }
           // 先记录锚点并标记有效，再打开查看器。
           // 若先 onImgClick ，会导致查看器读到未标记的 valid=false，冷启动首次入场动画丢失位移。
           markImageViewerTransitionFromClick(e)
           this.onImgClick && this.onImgClick()
         } : undefined)
-          .hitTestBehavior(this.onImgClick ? undefined : HitTestMode.None)
+          .hitTestBehavior(this.onImgClick && (!this.cacheOnly() || this.loadComplete) ? undefined : HitTestMode.None)
           .opacity(this.imageFadeOpacity)
       }
     }.alignContent(Alignment.TopStart)
@@ -346,7 +403,7 @@ export struct ImageContainer {
         this.teardownFading = false
         this.imageFadeOpacity = 1
         if (this.imageUrl != this.src) {
-          this.imageUrl = this.src
+          this.setSource(this.src)
         }
       } else if (this.lazyLoad && !this.usedByImageViewer && this.imageUrl.length > 0 &&
         !imageBackgroundGuard.isHeld(this.guardId) && !this.teardownFading) {
@@ -361,7 +418,7 @@ export struct ImageContainer {
               return
             }
             this.imageFadeOpacity = 1
-            this.imageUrl = ''
+            this.setSource('')
             this.loadComplete = false
             this.teardownFading = false
           }

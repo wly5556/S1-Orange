@@ -80,6 +80,8 @@ export struct UserSpace {
   @State actionMenu: MenuElement[] = []
   @StorageProp(BLOCK_USER_LIST_STATE) blockList: Set<string> = new Set
   @StorageProp(PropKey.userId) @Watch('buildActionMenu') currUid?: string = undefined
+  @StorageProp(PropKey.autoLoadImages) autoLoadImages: boolean = false
+  @State avatarMissing: boolean = false
   avatarSrc?: string
   avatarReload: ReloadController = new ReloadController()
 
@@ -198,7 +200,11 @@ export struct UserSpace {
                     avatarSize: 120,
                     square: this.avatarSquare,
                     transitionIndex: this.pageParam.avatarTransitionIndex,
-                    avatarLoaded: src => this.avatarSrc = src,
+                    avatarLoaded: src => {
+                      this.avatarMissing = false
+                      this.avatarSrc = src
+                    },
+                    onMissingChanged: missing => this.avatarMissing = missing,
                     reloadCtrl: this.avatarReload
                   }).onClick(e => {
                         if (this.avatarSrc) {
@@ -225,6 +231,19 @@ export struct UserSpace {
                   .margin(6)
                 Text('UID :' + this.userSpace.uid).fontSize(FontSizeEnum[this.appState.fontSize].vp16)
                 Text(this.userSpace.groupTitle).fontSize(FontSizeEnum[this.appState.fontSize].vp16)
+                if (!this.autoLoadImages && this.avatarMissing) {
+                  Button('加载头像')
+                    .fontSize(FontSizeEnum[this.appState.fontSize].vp12)
+                    .fontColor(this.appTheme.fontSecondary)
+                    .backgroundColor($r('sys.color.interactive_hover'))
+                    .height(36)
+                    .padding({ left: 10, right: 10 })
+                    .position({ bottom: 74, right: 12 })
+                    .onClick(() => {
+                      this.avatarMissing = false
+                      this.avatarReload.reload()
+                    })
+                }
                 if (this.userSpace.uid != '' && this.userSpace.uid != this.currUid) {
                   Stack() {
                     Image($r('app.media.envelope'))

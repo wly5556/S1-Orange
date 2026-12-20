@@ -7,6 +7,12 @@ export enum ImageCacheSizeLevel {
   mb512 = 3
 }
 
+export enum ImageLoadMode {
+  manual = 0,
+  wifi = 1,
+  always = 2
+}
+
 export enum AvatarTtlLevel {
   perDay = 0,
   perWeek = 1,
@@ -124,6 +130,7 @@ export class ApplicationConfig {
   user_name: string = ''
   user_uid: string = ''
   image_cache_size: ImageCacheSizeLevel = ImageCacheSizeLevel.mb256
+  image_load_mode: ImageLoadMode = ImageLoadMode.always
   avatar_cache_ttl: AvatarTtlLevel = AvatarTtlLevel.perWeek
   theme: ThemeIndex = ThemeIndex.tea
   dark_mode_follow_system: boolean = true

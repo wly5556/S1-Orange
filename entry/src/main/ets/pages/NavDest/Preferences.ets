@@ -1,5 +1,6 @@
 import { OuterScroller } from '../../common/component/OuterScroller'
 import { TitleBar } from '../../common/component/TitleBar'
+import { ImageLoadDesc, ImageLoadPref } from '../../common/component/preference/ImageLoadPref'
 import { ImageCachePref } from '../../common/component/preference/ImageCachePref'
 import { ImageKnife } from '@ohos/imageknife'
 import { clearAvatarCache } from '../../common/component/Avatar'
@@ -833,6 +834,15 @@ export struct PreferencePage {
                 Column({ space: SettingColumnSpace }) {
                   this.TextPrimary('允许图片缓存占用的存储空间')
                   ImageCachePref()
+                }.SettingColumn()
+              }.attributeModifier(this.settingRow)
+
+              SettingDivider()
+              Row() {
+                Column({ space: SettingColumnSpace }) {
+                  this.TextPrimary('何时加载图片')
+                  ImageLoadPref()
+                  Text(ImageLoadDesc[this.appState.imageLoadMode]).attributeModifier(this.textSecondary)
                 }.SettingColumn()
               }.attributeModifier(this.settingRow)
 

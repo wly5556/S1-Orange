@@ -53,6 +53,7 @@ export struct LongScreenshotPage {
   @Consume(PropKey.pathStack) pathStack: NavPathStack
   @Consume appTheme: AppThemeColor
   @Consume appState: PreferenceState
+  @StorageProp(PropKey.autoLoadImages) autoLoadImages: boolean = false
   @State pageParam: LongScreenshotPageParam = {
     subject: '',
     tid: '',
@@ -232,6 +233,7 @@ export struct LongScreenshotPage {
           ImageKnifeComponent({
             imageKnifeOption: {
               loadSrc: avatarPath(item.post.uid),
+              onlyRetrieveFromCache: !this.autoLoadImages,
               objectFit: ImageFit.Cover,
               border: {
                 radius: FontSizeEnum[this.appState.fontSize].vp40 / 2

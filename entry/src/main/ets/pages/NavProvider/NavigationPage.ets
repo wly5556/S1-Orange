@@ -29,10 +29,12 @@ import {
   FontSizeIndex,
   FontSizeOverride,
   HiddenPostDisplay,
+  ImageLoadMode,
   PostColorMode,
   PostImageWaterfall,
   UpdateCheckInterval
 } from '../../config/v1/default'
+import { ImageLoadPolicy } from '../../common/net/ImageLoadPolicy'
 import { PropKey, SafeArea } from '../../common/Constants'
 import { openSplitModeShortcut } from '../NavDest/SplitModeShortcut'
 import { splitDisplayActive } from '../../common/SplitModeHelper'
@@ -70,6 +72,7 @@ export interface PreferenceState {
   textColorLight: string
   textColorDark: string
   postColorMode: PostColorMode
+  imageLoadMode: ImageLoadMode
   postImageWaterfall: PostImageWaterfall
   postImageWaterfallMinCount: number
   hiddenPostDisplay: HiddenPostDisplay
@@ -92,7 +95,11 @@ struct NavigationPage {
   @State navProvider: NavigationProvider = NavigationProvider.ForumGroupView
   @Provide @Watch('onForumInfoUpdate') forumInfo?: ForumInfo = undefined
   @Provide sideMenuShow: number = 0
-  @Provide appState: PreferenceState = {
+  private imageLoadPolicy: ImageLoadPolicy = new ImageLoadPolicy()
+  private imageModeReady: boolean = false
+  @StorageProp(PropKey.appForeground) @Watch('syncImageLoading') foreground: boolean = true
+  @Provide @Watch('syncImageLoading') appState: PreferenceState = {
+    imageLoadMode: defaultApplicationConfig.image_load_mode,
     textCopyable: defaultApplicationConfig.post_copyable,
     postAlphabetIndexer: defaultApplicationConfig.post_alphabet_indexer,
     showCredit: defaultApplicationConfig.show_credit,
@@ -151,6 +158,17 @@ struct NavigationPage {
       && (this.windowIsLandscape ? this.appState.splitModeLandscape : this.appState.splitModePortrait)
   }
 
+  syncImageLoading(): void {
+    if (this.imageModeReady) {
+      this.imageLoadPolicy.update(this.appState.imageLoadMode, this.foreground)
+    }
+  }
+
+  aboutToDisappear(): void {
+    this.imageModeReady = false
+    this.imageLoadPolicy.update(ImageLoadMode.manual, false)
+  }
+
   onOrientationChange() {
     PreferenceManager.readonly(conf => {
       this.appState.postImageWaterfall = this.windowIsLandscape
@@ -161,6 +179,9 @@ struct NavigationPage {
   aboutToAppear(): void {
     wafGate.setUiReady(true)
     PreferenceManager.readonly(conf => {
+      this.appState.imageLoadMode = conf.image_load_mode
+      this.imageModeReady = true
+      this.syncImageLoading()
       this.appThemeWhenLightMode = themeFromIndex(conf.theme, conf.custom_theme_colours)
       this.appState.textCopyable = conf.post_copyable
       this.appState.postAlphabetIndexer = conf.post_alphabet_indexer
