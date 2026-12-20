@@ -789,7 +789,8 @@ struct SinglePostPage {
   @Consume(PropKey.pathStack) pathStack: NavPathStack
   scroller: Scroller = new Scroller()
   @Consume refreshStage: PullToRefreshStage
-  @State postFloorNumber: Map<number, string> = new Map // 列表组件索引 | 置顶楼层索引(PinnedPostFloorIndex) -> 显示的楼层号，用于楼层号角标
+  @State postFloorNumber: Map<number, string> = new Map
+  private appPositions: number[] = []
   floorNumberByPid: Map<string, string> = new Map // pid -> 楼层号，用于跨接口按 pid 对齐楼层号
   @State indexerFloorNum: string[] = [] // 列表组件索引 -> pid，用于indexer显示
   pidMap: string[] = [] // 列表组件索引 -> pid，用于记录浏览历史
@@ -1015,18 +1016,10 @@ struct SinglePostPage {
       this.postAttachment.clear()
       this.consumedAttachmentAid.clear()
       this.inlineAttachmentAid.clear()
-      const pageFloorStart = POST_PER_PAGE * (this.pageToLoad - 1)
-      if (pageFloorStart >= 10000) {
-        this.indexerFontSize = 8
-      } else if (pageFloorStart >= 1000) {
-        this.indexerFontSize = 9
-      }
-
-      this.indexerFloorNum = []
-      this.postFloorNumber.clear()
       this.floorNumberByPid.clear()
-
-      rawPostList.forEach((p, i) => {
+      this.pinnedPost = undefined
+      this.postFloorNumber.delete(PinnedPostFloorIndex)
+      rawPostList.forEach(p => {
         if (p.attachments) {
           this.postAttachment.set(p.pid, p.attachments)
         }
@@ -1037,35 +1030,25 @@ struct SinglePostPage {
           })
         }
 
-        this.postFloorNumber.set(i, p.number || '')
         this.floorNumberByPid.set(p.pid, p.number || '')
         const floorNum = parseInt(p.number || '')
-        if (!isNaN(floorNum)) {
-          if (floorNum < pageFloorStart + 10 || floorNum % 2 == 0) {
-            this.indexerFloorCompIndex[this.indexerFloorNum.length] = i
-            this.indexerFloorNum.push(floorNum.toString())
-          }
-          if (this.pageToLoad == 1 && floorNum === 2 && p.number != p.position &&
-            this.pageParam.authorid === undefined) { // 置顶楼层
-            this.postFloorNumber.set(PinnedPostFloorIndex, p.position + '(置顶)')
-            const parsed = parseXML([p])
-            if (parsed.length > 0) {
-              const node = PostContentParser(parsed[0], []).node
-              if (this.pinnedPost !== undefined && JSON.stringify(this.pinnedPost.node) == JSON.stringify(node)) {
-              } else {
-                this.pinnedPost = {
-                  node,
-                  uid: p.authorid,
-                  username: p.author,
-                  pid: p.pid,
-                  timestamp: new Date(parseInt(p.dbdateline) * 1000),
-                  userCredit: 0
-                }
-              }
+        if (this.pageToLoad == 1 && floorNum === 2 && p.number != p.position &&
+          this.pageParam.authorid === undefined) {
+          this.postFloorNumber.set(PinnedPostFloorIndex, p.position + '(置顶)')
+          const parsed = parseXML([p])
+          if (parsed.length > 0) {
+            this.pinnedPost = {
+              node: PostContentParser(parsed[0], []).node,
+              uid: p.authorid,
+              username: p.author,
+              pid: p.pid,
+              timestamp: new Date(parseInt(p.dbdateline) * 1000),
+              userCredit: 0
             }
           }
         }
       })
+      this.rebuildFloorIndex()
       this.refreshInlineAttachmentAid()
     }
     const latestTitle = unescapeAll(v.Variables.thread.subject)
@@ -1133,12 +1116,14 @@ struct SinglePostPage {
       return
     }
     this.threadNotExist = false
+    this.pidMap = rawPostList.map(post => String(post.pid))
+    this.appPositions = rawPostList.map(post => Number(post.position) || 0)
+    this.rebuildFloorIndex()
     this.imgUrl = []
     this.postStringify.clear()
     this.mdRendered.clear()
     this.mdRenderShow.clear()
     parseXML(rawPostList).forEach((root, index) => {
-      this.pidMap[index] = rawPostList[index].pid.toString()
       const post = PostContentParser(root, this.imgUrl)
       const vm: PostViewModel = {
         node: post.node,
@@ -1277,25 +1262,30 @@ struct SinglePostPage {
     if (rawPostList.length == 0) {
       return
     }
-    const pageFloorStart = POST_PER_PAGE * (this.pageToLoad - 1)
-    if (pageFloorStart >= 10000) {
-      this.indexerFontSize = 8
-    } else if (pageFloorStart >= 1000) {
-      this.indexerFontSize = 9
-    }
-    this.indexerFloorNum = []
-    rawPostList.forEach((p, i) => {
-      const floor = p.number || ''
-      this.postFloorNumber.set(i, floor)
-      this.floorNumberByPid.set(p.pid, floor)
-      const floorNum = parseInt(floor)
-      if (!isNaN(floorNum)) {
-        if (floorNum < pageFloorStart + 10 || floorNum % 2 == 0) {
-          this.indexerFloorCompIndex[this.indexerFloorNum.length] = i
-          this.indexerFloorNum.push(floorNum.toString())
-        }
+    this.floorNumberByPid.clear()
+    rawPostList.forEach(post => this.floorNumberByPid.set(post.pid, post.number || ''))
+    this.rebuildFloorIndex()
+  }
+
+  // mobile 与 APP 同页的起始 PID 可能不同。索引始终按正文顺序生成。
+  private rebuildFloorIndex(): void {
+    const start = POST_PER_PAGE * (this.pageToLoad - 1)
+    const labels: string[] = []
+    this.indexerFloorCompIndex = []
+    this.indexerFontSize = start >= 10000 ? 8 : start >= 1000 ? 9 : 10
+    const items = this.searchItemsByPage.get(this.pageToLoad)
+    this.pidMap.forEach((pid, index) => {
+      const floor = this.floorNumberByPid.get(pid) || String(this.appPositions[index] || start + index + 1)
+      this.postFloorNumber.set(index, floor)
+      if (items && items[index]?.pid == pid) {
+        items[index].floor = floor
+      }
+      if (index < 9 || Number(floor) % 2 == 0) {
+        labels.push(floor)
+        this.indexerFloorCompIndex.push(index)
       }
     })
+    this.indexerFloorNum = labels
   }
 
   requestPostData() {
@@ -1512,13 +1502,6 @@ struct SinglePostPage {
   }
 
   getFloorNumber(compIndex: number) {
-    const pid = this.pidMap[compIndex]
-    if (pid) {
-      const floor = this.floorNumberByPid.get(pid)
-      if (floor) {
-        return floor
-      }
-    }
     return this.postFloorNumber.get(compIndex) ?? ''
   }
 

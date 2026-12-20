@@ -15,7 +15,7 @@ export interface PostListApp {
   dateline: number
   message: string
   status: number
-  // position: number // 楼层号可能会错误（在tid=1712412发现），不使用
+  position?: number // 仅在同 PID 缺少 mobile 楼层标号时使用
   blocked: boolean
   e: number
   customstatus: string
