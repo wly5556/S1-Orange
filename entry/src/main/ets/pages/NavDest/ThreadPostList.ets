@@ -702,7 +702,7 @@ export struct ThreadPostList {
     .onWillHide(() => {
       Recommend.onThreadPostHidden(this.pageParam.tid)
       this.threadShown = false
-      FlushThreadViewHistory(this.pageParam.tid)
+      FlushThreadViewHistory()
     })
     .onBackPressed(() => {
       if (this.longScreenshotMode) {
@@ -720,7 +720,7 @@ export struct ThreadPostList {
     .onWillDisappear(() => {
       Recommend.onThreadPostHidden(this.pageParam.tid)
       this.threadShown = false
-      FlushThreadViewHistory(this.pageParam.tid)
+      FlushThreadViewHistory()
       this.context.eventHub.off(openImgViewerEventName(this.pageParam))
     })
     .bindContentCover($$this.imgViewerShow, this.ImageViewerBuilder, {
@@ -1397,7 +1397,7 @@ struct SinglePostPage {
     } else {
       if (this.sampleTimer !== undefined && this.mounted && this.visiblePage == this.pageToLoad) {
         this.recordViewport(true)
-        FlushThreadViewHistory(this.pageParam.tid)
+        FlushThreadViewHistory()
       }
       clearTimeout(this.sampleTimer)
       clearTimeout(this.restoreTimer)
@@ -2142,7 +2142,7 @@ struct SinglePostPage {
           clearTimeout(this.sampleTimer)
           this.sampleTimer = undefined
           this.recordViewport()
-          FlushThreadViewHistory(this.pageParam.tid)
+          FlushThreadViewHistory()
         }
       })
       .onTouch(this.pageToLoad == this.totalPage ? (event => {
