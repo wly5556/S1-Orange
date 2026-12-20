@@ -1226,10 +1226,25 @@ function TextContentBuilder(node: GeneralNode, index: number, onLinkClick: (href
   adjustColorForDarkMode: boolean = false, contentTextColor: ResourceColor = $r('sys.color.font_primary'),
   ignorePostColor: boolean = false) {
   if (node.name == UINodeName.Text) {
+    // 无底色时不设置透明背景。重建 Span 会产生新的背景分组 ID，使相同内容无法复用排版缓存。
     // 背景色只能直连：走 attributeModifier 时重渲染会进 ArkTextBackGroundStyle.isEqual，读 radius.topLeft 崩溃
-    if (node.styleControl.href) {
+    if (node.styleControl.backgroundColor !== undefined) {
+      if (node.styleControl.href) {
+        Span(node.content)
+          .textBackgroundStyle({ color: node.styleControl.backgroundColor })
+          .attributeModifier(new applyTextStyle(node.styleControl, fontSize, fontSizeOverride, fontEmphasizeColor,
+            adjustColorForDarkMode, contentTextColor, ignorePostColor))
+          .onClick(() => {
+            onLinkClick(node.styleControl.href!)
+          })
+      } else {
+        Span(node.content)
+          .textBackgroundStyle({ color: node.styleControl.backgroundColor })
+          .attributeModifier(new applyTextStyle(node.styleControl, fontSize, fontSizeOverride, fontEmphasizeColor,
+            adjustColorForDarkMode, contentTextColor, ignorePostColor))
+      }
+    } else if (node.styleControl.href) {
       Span(node.content)
-        .textBackgroundStyle({ color: node.styleControl.backgroundColor ?? Color.Transparent })
         .attributeModifier(new applyTextStyle(node.styleControl, fontSize, fontSizeOverride, fontEmphasizeColor,
           adjustColorForDarkMode, contentTextColor, ignorePostColor))
         .onClick(() => {
@@ -1237,7 +1252,6 @@ function TextContentBuilder(node: GeneralNode, index: number, onLinkClick: (href
         })
     } else {
       Span(node.content)
-        .textBackgroundStyle({ color: node.styleControl.backgroundColor ?? Color.Transparent })
         .attributeModifier(new applyTextStyle(node.styleControl, fontSize, fontSizeOverride, fontEmphasizeColor,
           adjustColorForDarkMode, contentTextColor, ignorePostColor))
     }
