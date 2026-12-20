@@ -14,7 +14,7 @@ import { PullToRefreshStage } from '../../common/component/PullToRefresh'
 import { TitleBar } from '../../common/component/TitleBar'
 import { LoadingIcon } from '../../common/component/LoadingIcon'
 import { unescapeAll } from '../../common/XmlParser'
-import { RectSize, ImageContainer } from '../../common/component/ImageContainer'
+import { ImageContainer } from '../../common/component/ImageContainer'
 import { Avatar } from '../../common/component/Avatar'
 import { common } from '@kit.AbilityKit'
 import { openUserSpace, UserSpaceParam } from './UserSpace'
@@ -826,14 +826,12 @@ struct SinglePostPage {
   @State postFloorNumber: Map<number, string> = new Map
   private appPositions: number[] = []
   floorNumberByPid: Map<string, string> = new Map // pid -> 楼层号，用于跨接口按 pid 对齐楼层号
-  @State indexerFloorNum: string[] = [] // 列表组件索引 -> pid，用于indexer显示
+  @State indexerFloorNum: string[] = []
+  @State selectedFloorIndex: number = 0
+  private postHeights: Map<string, number> = new Map()
   pidMap: string[] = [] // 列表组件索引 -> pid，用于记录浏览历史
   indexerFloorCompIndex: number[] = [] // indexer的索引 -> 列表组件索引， 用于快速跳转
   @State indexerFontSize: number = 10
-  @State indexerCompSize: RectSize = {
-    w: 0,
-    h: 0
-  }
   @State nowDate: Date = new Date()
   @State showBottomLoading: number = 0
   @State showCacheWaitHint: boolean = false
@@ -1291,6 +1289,8 @@ struct SinglePostPage {
       }
     })
     this.indexerFloorNum = labels
+    this.selectedFloorIndex = Math.min(this.selectedFloorIndex, Math.max(0, labels.length - 1))
+    this.scheduleSample()
   }
 
   requestPostData() {
@@ -1485,11 +1485,37 @@ struct SinglePostPage {
 
   scheduleSample(): void {
     if (this.active() && this.sampleTimer === undefined && !this.jumpToPost &&
-      this.pageParam.authorid === undefined) {
+      (this.appState.postAlphabetIndexer || this.pageParam.authorid === undefined)) {
       this.sampleTimer = setTimeout(() => {
         this.sampleTimer = undefined
         this.recordViewport()
       }, 80)
+    }
+  }
+
+  // 右侧索引会跳过部分楼层，按相邻跳转目标到视口顶部的实际距离选择。
+  private updateFloorSelection(top: number, topY: number, topHeight: number): void {
+    const targets = this.indexerFloorCompIndex
+    if (!this.appState.postAlphabetIndexer || targets.length == 0) {
+      return
+    }
+    const next = targets.findIndex(index => index > top)
+    let selected = next < 0 ? targets.length - 1 : Math.max(0, next - 1)
+    if (next > 0) {
+      let above = -topY
+      let below = topY + topHeight
+      for (let i = top - 1; i >= targets[next - 1]; i--) {
+        above += this.postHeights.get(this.pidMap[i]) ?? topHeight
+      }
+      for (let i = top + 1; i < targets[next]; i++) {
+        below += this.postHeights.get(this.pidMap[i]) ?? topHeight
+      }
+      if (below < above || (above > 0 && this.scroller.isAtEnd())) {
+        selected = next
+      }
+    }
+    if (this.selectedFloorIndex != selected) {
+      this.selectedFloorIndex = selected
     }
   }
 
@@ -1511,6 +1537,9 @@ struct SinglePostPage {
       const rect = this.scroller.getItemRect(index)
       if (rect.height <= 0 || rect.y + rect.height <= 0 || rect.y > 1) {
         return
+      }
+      if (!leaving) {
+        this.updateFloorSelection(index, rect.y, rect.height)
       }
       if (this.longScreenshotMode || this.pageParam.authorid !== undefined || !this.pageParam.subject) {
         return
@@ -2081,6 +2110,9 @@ struct SinglePostPage {
               }
             }) : undefined)
           }
+          .onSizeChange((_, size) => {
+            this.postHeights.set(post.pid, Number(size.height))
+          })
         }, (post: PostViewModel, index: number) => this.postStringify.get(post.pid) + index.toString())
         ListItem() {
           Stack({ alignContent: Alignment.Top }) {
@@ -2188,30 +2220,33 @@ struct SinglePostPage {
       if (this.appState.postAlphabetIndexer) {
         AlphabetIndexer({
           arrayValue: this.indexerFloorNum,
-          selected: 0
+          selected: this.selectedFloorIndex
         })
           .padding(6)
-          .selectedBackgroundColor('#00000000')
+          .selectedBackgroundColor($r('sys.color.interactive_hover'))
           .color(this.appTheme.fontSecondary)
           .font({
-            size: this.indexerFontSize
+            size: this.indexerFontSize,
+            weight: FontWeight.Normal
           })
           .selectedFont({
-            size: this.indexerFontSize
+            size: this.indexerFontSize,
+            weight: FontWeight.Normal
           })
-          .selectedColor(this.appTheme.fontSecondary)
+          .selectedColor(this.appTheme.fontPrimary)
           .offset({
             x: '50%'
           })
-          .markAnchor({
-            x: this.indexerCompSize.w
-          })
+          .markAnchor({ x: 13 })
+          .width(38)
           .itemSize(24)
-          .onSizeChange((old, newSize) => {
-            this.indexerCompSize.w = px2vp(parseInt(newSize.width as string))
-          })
           .onSelect(index => {
-            this.scroller.scrollToIndex(this.indexerFloorCompIndex[index])
+            const target = this.indexerFloorCompIndex[index]
+            if (target !== undefined) {
+              this.selectedFloorIndex = index
+              this.scroller.scrollToIndex(target, false, ScrollAlign.START)
+              this.scheduleSample()
+            }
           })
           .onTouch(e => {
             e.stopPropagation()
