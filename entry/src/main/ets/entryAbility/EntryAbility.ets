@@ -103,11 +103,13 @@ export default class EntryAbility extends UIAbility {
   onBackground(): void {
     // 需早于可见区域归零事件：登记此刻还处于激活态的图片容器，使其不因切后台而销毁
     imageBackgroundGuard.onAppBackground()
+    AppStorage.setOrCreate(PropKey.appForeground, false)
     saveAvatarCacheState()
     flushAllPersistMaps()
   }
 
   onForeground(): void {
+    AppStorage.setOrCreate(PropKey.appForeground, true)
     dailySign()
   }
 

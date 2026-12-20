@@ -41,6 +41,7 @@ export struct SwipePageViewer {
   @Prop @Require @Watch('pullToRefreshEnableChanged') enablePullToRefresh: boolean
   dataSource: PageIndexDataSource = new PageIndexDataSource(this.maxPage)
   cacheCount: number = 1
+  trackSettledPage: boolean = false
   @Link currentPage: number
   @Link @Watch('requestJump') jumpToPage: number
   @State currentSwiperIndex: number = 0
@@ -109,6 +110,7 @@ export struct SwipePageViewer {
             enable: this.enablePullToRefresh,
             stage: this.refreshStage,
             useList: this.useList,
+            scroller: this.useList ? new ListScroller() : new Scroller(),
             contentBuilder: (scroller) => this.contentBuilder(page, index, {
               show: (page: number, spot?: PageLoadingSpot): void => {
                 this.loadingSpot[page] = spot ?? PageLoadingSpot.center
@@ -137,7 +139,14 @@ export struct SwipePageViewer {
     .effectMode(EdgeEffect.None)
     .index($$this.currentSwiperIndex)
     .onAnimationStart((i, targetIndex) => {
-      this.currentPage = targetIndex + 1
+      if (!this.trackSettledPage) {
+        this.currentPage = targetIndex + 1
+      }
+    })
+    .onChange(index => {
+      if (this.trackSettledPage) {
+        this.currentPage = index + 1
+      }
     })
   }
 }

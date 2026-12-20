@@ -125,7 +125,11 @@ export interface ThreadPostParam {
   authorid?: string
   subject?: string // 若传入，则将用作初始值，直到从api获取到真实值
   replies?: string // 含主楼，初始值仅用于导航
+  historyUid?: string
+  resumeIndex?: number
   previousReply?: number
+  resumeOffset?: number
+  resumeOuterOffset?: number
   jumpToPid?: string
   jumpToPidWithHighlight?: boolean
   openMotive?: ThreadOpenMotive
@@ -171,6 +175,7 @@ export struct ThreadPostList {
   @State imgViewerShow: boolean = false
   @Provide('visiblePage') currentPage: number = 1
   @Provide totalRequest: number = 0
+  @Provide threadShown: boolean = false
   @Provide @Watch('updateEntryUnread') appTotal: number = 0
   @Provide totalPage: number = 1
   @Provide @Watch('emptyPagesChanged') emptyPages: Set<number> = new Set
@@ -181,6 +186,7 @@ export struct ThreadPostList {
   @Provide allowPullUpRefresh: boolean = false
   @Provide pageScrollOffset: Map<number, number> = new Map
   @Provide searchItemsByPage: Map<number, PostSearchItem[]> = new Map
+  @Provide outerOffset: number = 0
   outerScroller: Scroller = new Scroller()
   @State replyButtonExpand: boolean = false
   @Provide longScreenshotMode: boolean = false
@@ -214,6 +220,15 @@ export struct ThreadPostList {
   onJumpToPostConsumed() {
     const target = this.pageParam.jumpToPid ?? ''
     if (this.jumpToPost != '' || target.length == 0 || target == '0') {
+      return
+    }
+    if (this.pageParam.resumeIndex !== undefined) {
+      const offset = this.pageParam.resumeOuterOffset ?? 0
+      if (offset > 0 && this.currentPage == this.pageParam.jumpToPage) {
+        // 非边缘的程序化滚动可能不触发外层滚动结束事件。
+        this.outerOffset = offset
+        this.outerScroller.scrollTo({ xOffset: 0, yOffset: offset })
+      }
       return
     }
     this.searchItemsByPage.forEach((items: PostSearchItem[]) => {
@@ -369,7 +384,7 @@ export struct ThreadPostList {
     SinglePostPage({
       pageToLoad: page,
       loadingIcon,
-      scroller
+      scroller: scroller as ListScroller
     })
   }
 
@@ -379,7 +394,10 @@ export struct ThreadPostList {
         OuterScroller({
           scroller: this.outerScroller,
           onEnterAndLeaveTop: atTop => this.allowPullDownRefresh = atTop,
-          onEnterAndLeaveBottom: atBottom => this.allowPullUpRefresh = atBottom
+          onEnterAndLeaveBottom: atBottom => {
+            this.allowPullUpRefresh = atBottom
+            this.outerOffset = Math.max(0, this.outerScroller.currentOffset().yOffset)
+          }
         }) {
           TitleBar({
             titleContent: `${this.pageParam.subject || ""}`,
@@ -494,6 +512,7 @@ export struct ThreadPostList {
               jumpToPage: this.jumpToPage,
               reloadCtrl: this.reloadCtrl,
               useList: true,
+              trackSettledPage: true,
               maxPage: this.totalPage
             }).backgroundColor(this.appTheme.backgroundTertiary)
           }
@@ -625,7 +644,14 @@ export struct ThreadPostList {
       await PreferenceManager.readonly(conf => {
         this.expandRatingForLongScreenshot = conf.long_screenshot_expand_rating
       })
-      const pageParam = context.pathInfo.param as ThreadPostParam
+      const param = context.pathInfo.param as ThreadPostParam
+      const pageParam: ThreadPostParam = {
+        tid: param.tid, fid: param.fid, typeid: param.typeid, subject: param.subject,
+        jumpToPage: param.jumpToPage, jumpToPid: param.jumpToPid, replies: param.replies,
+        jumpToPidWithHighlight: param.jumpToPidWithHighlight, authorid: param.authorid, openMotive: param.openMotive
+      }
+      pageParam.historyUid = AppStorage.get<string>(PropKey.userId) ?? ''
+      pageParam.pageInstanceId = ++threadPostPageInstanceSeq
       this.lastReadFloorOnEntry = 0
       if (pageParam.authorid === undefined) {
         const history = await QuerySingleViewHistory(pageParam.tid)
@@ -636,12 +662,14 @@ export struct ThreadPostList {
             const historyPage = history.page > 0 ? history.page : 1
             pageParam.jumpToPage = historyPage
             pageParam.jumpToPid = String(history.pid)
+            pageParam.resumeIndex = history.item_index ?? 0
+            pageParam.resumeOffset = history.item_offset ?? 0
+            pageParam.resumeOuterOffset = history.outer_offset ?? 0
             pageParam.replies = estimatedRepliesForPage(historyPage, pageParam.replies ?? String(history.reply))
           }
         }
       }
       this.pageParam = pageParam
-      pageParam.pageInstanceId = ++threadPostPageInstanceSeq
       this.updateEntryUnread()
       Recommend.onThreadPostShown(this.pageParam.tid)
       if (this.pageParam.jumpToPid && this.pageParam.jumpToPid != '0') {
@@ -663,6 +691,7 @@ export struct ThreadPostList {
         },)
     })
     .onShown(() => {
+      this.threadShown = true
       Recommend.onThreadPostShown(this.pageParam.tid)
       if (this.replyButtonExpand) {
         this.getUIContext().animateTo(SpringCurve, () => {
@@ -672,6 +701,7 @@ export struct ThreadPostList {
     })
     .onWillHide(() => {
       Recommend.onThreadPostHidden(this.pageParam.tid)
+      this.threadShown = false
       FlushThreadViewHistory(this.pageParam.tid)
     })
     .onBackPressed(() => {
@@ -689,6 +719,7 @@ export struct ThreadPostList {
     })
     .onWillDisappear(() => {
       Recommend.onThreadPostHidden(this.pageParam.tid)
+      this.threadShown = false
       FlushThreadViewHistory(this.pageParam.tid)
       this.context.eventHub.off(openImgViewerEventName(this.pageParam))
     })
@@ -737,13 +768,16 @@ const PinnedPostFloorIndex = -1
 @Component
 struct SinglePostPage {
   @Consume totalPage: number
+  @Consume('visiblePage') @Watch('visibilityChanged') visiblePage: number
+  @Consume @Watch('visibilityChanged') threadShown: boolean
+  @StorageProp(PropKey.appForeground) @Watch('visibilityChanged') foreground: boolean = true
   @Consume totalRequest: number
+  @Consume @Watch('scheduleSample') outerOffset: number
   @Consume appTotal: number
-  @Consume('visiblePage') @Watch('visiblePageChanged') visiblePage: number
   @State threadNotExist: boolean = false
   @Consume @Watch('requestPostData') dataControlCounter: number
   context = getContext(this) as common.UIAbilityContext
-  @Consume pageParam: ThreadPostParam
+  @Consume @Watch('scheduleSample') pageParam: ThreadPostParam
   @StorageProp(SafeArea.bottom) @Watch('bottomRectHeightChanged') bottomRectHeight: number = 0
   @StorageProp(BLOCK_USER_LIST_STATE) blockList: Set<string> = new Set
   pageToLoad: number = 1
@@ -775,7 +809,7 @@ struct SinglePostPage {
   @Consume allowPullDownRefresh: boolean
   @Consume pageScrollOffset: Map<number, number>
   @Consume searchItemsByPage: Map<number, PostSearchItem[]>
-  @Consume longScreenshotMode: boolean
+  @Consume @Watch('scheduleSample') longScreenshotMode: boolean
   @Consume selectedPostsForShot: Map<string, LongScreenshotPost>
   @Consume mainPostForShot?: LongScreenshotPost
   @Consume pollForShot?: LongScreenshotPollForShot
@@ -787,7 +821,7 @@ struct SinglePostPage {
   @State mdRenderShow: Map<string, boolean> = new Map
   mdRendered: Map<string, UIRootNode[]> = new Map
   @Consume(PropKey.pathStack) pathStack: NavPathStack
-  scroller: Scroller = new Scroller()
+  scroller: ListScroller = new ListScroller()
   @Consume refreshStage: PullToRefreshStage
   @State postFloorNumber: Map<number, string> = new Map
   private appPositions: number[] = []
@@ -820,7 +854,7 @@ struct SinglePostPage {
   @State ratingPids: Set<string> = new Set
   @State postAttachment: Map<string, Record<string, Attachment>> = new Map
   consumedAttachmentAid: Set<string> = new Set
-  @Consume contentVisible: boolean
+  @Consume @Watch('scheduleSample') contentVisible: boolean
   @State pinnedPost: PostViewModel | undefined = undefined
   pullUpStartOffset: number = 0
   pullUpLoadingTs: number = 0
@@ -916,17 +950,6 @@ struct SinglePostPage {
   }
 
   loadGuard: PageLoadGuard = new PageLoadGuard()
-
-  visiblePageChanged() {
-    if (this.visiblePage == this.pageToLoad) {
-      this.applyTotal()
-    }
-    if (this.scroller && typeof this.scroller.getItemIndex == 'function' &&
-      typeof this.scroller.currentOffset == 'function') {
-      const index = this.scroller.getItemIndex(0, this.scroller.currentOffset?.().yOffset ?? 0)
-      this.recordViewHistory(index)
-    }
-  }
 
   loadingBegin() {
     this.loadingIcon?.show(this.pageToLoad,
@@ -1161,25 +1184,6 @@ struct SinglePostPage {
     }
 
     this.updatePostDatetime()
-    for (let i = 0; i < rawPostList.length; i++) {
-      const p = rawPostList[i]
-      if (this.jumpToPost == p.pid.toString()) {
-        if (this.pageParam.jumpToPidWithHighlight) {
-          setTimeout(() => {
-            this.pageParam.jumpToPidWithHighlight = false
-          }, 100)
-        }
-        setTimeout(() => {
-          this.scroller.scrollToIndex(i, false, ScrollAlign.START)
-          setTimeout((): void => {
-            this.scroller.scrollToIndex(i, false, ScrollAlign.START)
-            this.contentVisible = true
-          }, 50)
-          this.jumpToPost = ''
-        }, 10)
-      }
-    }
-
     this.syncTagMap(postArray)
     this.pushMainPostForShot(postArray)
 
@@ -1190,6 +1194,7 @@ struct SinglePostPage {
       this.postDataSource.reload(postArray)
     }
     this.loadingFinish()
+    this.restoreOrSample(!cached || this.requestFailed)
     if (lastUpdatePostCount > 0 && postArray.length > lastUpdatePostCount) {
       this.showCacheWaitHint = false
       this.cacheHintTimer.end()
@@ -1349,6 +1354,7 @@ struct SinglePostPage {
         if (requestId == this.requestId && this.mounted) {
           this.requestFailed = true
           this.loadingFinish()
+          this.restoreOrSample(true)
         }
       })
       .finally((): void => {
@@ -1366,6 +1372,14 @@ struct SinglePostPage {
   private cachedTotal: number = 0
   private liveTotal: number = 0
   private reportedTotal: number = 0
+  private visibleStart: number = 0
+  private sampleTimer?: number
+  private restoreTimer?: number
+  postDatetimeUpdateTimer?: number
+
+  private active(): boolean {
+    return this.mounted && this.threadShown && this.foreground && this.visiblePage == this.pageToLoad
+  }
 
   private applyTotal(): void {
     if (this.liveTotal > 0 && this.liveRequest > this.totalRequest) {
@@ -1375,7 +1389,69 @@ struct SinglePostPage {
     }
   }
 
-  postDatetimeUpdateTimer?: number
+  visibilityChanged(): void {
+    if (this.active()) {
+      this.applyTotal()
+      this.updatePostDatetime()
+      this.restoreOrSample(this.networkDone || this.requestFailed)
+    } else {
+      if (this.sampleTimer !== undefined && this.mounted && this.visiblePage == this.pageToLoad) {
+        this.recordViewport(true)
+        FlushThreadViewHistory(this.pageParam.tid)
+      }
+      clearTimeout(this.sampleTimer)
+      clearTimeout(this.restoreTimer)
+      this.sampleTimer = undefined
+      this.restoreTimer = undefined
+    }
+  }
+
+  private restoreOrSample(finalData: boolean): void {
+    if (!this.active() || this.pidMap.length == 0) {
+      return
+    }
+    const target = this.jumpToPost
+    if (!target) {
+      this.scheduleSample()
+      return
+    }
+    if (this.pageParam.jumpToPage && this.pageParam.jumpToPage > 0 &&
+      this.pageToLoad != Math.min(this.pageParam.jumpToPage, this.totalPage)) {
+      this.jumpToPost = ''
+      this.contentVisible = true
+      this.scheduleSample()
+      return
+    }
+    const found = this.pidMap.indexOf(target)
+    if (found < 0 && !finalData) {
+      return
+    }
+    const index = found >= 0 ? found : Math.min(this.pageParam.resumeIndex ?? 0, this.pidMap.length - 1)
+    const offset = found >= 0 ? this.pageParam.resumeOffset ?? 0 : 0
+    clearTimeout(this.restoreTimer)
+    this.restoreTimer = setTimeout(() => {
+      if (!this.active() || this.jumpToPost != target) {
+        return
+      }
+      this.scroller.scrollToIndex(index, false, ScrollAlign.START)
+      this.restoreTimer = setTimeout(() => {
+        this.restoreTimer = undefined
+        if (!this.active() || this.jumpToPost != target) {
+          return
+        }
+        const rect = this.scroller.getItemRect(index)
+        if (rect.height > 0 && offset > 0) {
+          this.scroller.scrollBy(0, rect.y + Math.min(offset, Math.max(0, rect.height - 1)))
+        } else {
+          this.scroller.scrollToIndex(index, false, ScrollAlign.START)
+        }
+        this.jumpToPost = ''
+        this.contentVisible = true
+        this.pageParam.jumpToPidWithHighlight = false
+        this.scheduleSample()
+      }, 60)
+    }, 16)
+  }
 
   updatePostDatetime() {
     this.nowDate = new Date()
@@ -1386,11 +1462,13 @@ struct SinglePostPage {
     this.bottomSafeHeight = this.bottomSafeTargetHeight()
     this.requestPostData()
     this.postDatetimeUpdateTimer = setInterval((): void => this.updatePostDatetime(), 60 * 1000)
+    this.visibilityChanged()
   }
 
   aboutToDisappear(): void {
     this.mounted = false
     clearInterval(this.postDatetimeUpdateTimer)
+    this.visibilityChanged()
     this.cacheHintTimer.end()
     const offset = this.scroller.currentOffset()
     if (offset) {
@@ -1405,19 +1483,56 @@ struct SinglePostPage {
     }
   }
 
-  recordViewHistory(postIndex: number): void {
-    if (this.visiblePage != this.pageToLoad || this.isLoading || this.pageParam.authorid !== undefined ||
-      !this.pageParam.subject || !this.pidMap[postIndex]) {
+  scheduleSample(): void {
+    if (this.active() && this.sampleTimer === undefined && !this.jumpToPost &&
+      this.pageParam.authorid === undefined) {
+      this.sampleTimer = setTimeout(() => {
+        this.sampleTimer = undefined
+        this.recordViewport()
+      }, 80)
+    }
+  }
+
+  private recordViewport(leaving: boolean = false): void {
+    if ((!leaving && !this.active()) || !this.contentVisible || this.jumpToPost || this.pidMap.length == 0) {
       return
     }
-    const total = this.appTotal || this.pageParam.previousReply || this.cachedTotal
-    if (total > 0) {
-      RecordThreadViewHistory(this.pageParam.tid, this.pageParam.subject, this.pidMap[postIndex], Date.now(),
-        String(total), this.pageToLoad)
-      if (this.reportedTotal != total) {
+    let index = this.visibleStart
+    try {
+      const visible = this.scroller.getVisibleListContentInfo(1, 0.5)
+      const top = visible.index
+      if (top >= 0) {
+        index = top
+      }
+      const post = this.postDataSource.getData(index)
+      if (!post || index < 0 || post.pid != this.pidMap[index]) {
+        return
+      }
+      const rect = this.scroller.getItemRect(index)
+      if (rect.height <= 0 || rect.y + rect.height <= 0 || rect.y > 1) {
+        return
+      }
+      if (this.longScreenshotMode || this.pageParam.authorid !== undefined || !this.pageParam.subject) {
+        return
+      }
+      const total = this.appTotal || this.pageParam.previousReply || this.cachedTotal
+      RecordThreadViewHistory({
+        thread_id: Number(this.pageParam.tid),
+        title: this.pageParam.subject,
+        page: this.pageToLoad,
+        pid: Number(post.pid),
+        item_index: index,
+        item_offset: Math.max(0, -rect.y),
+        outer_offset: this.outerOffset,
+        reply: total,
+        date: Date.now()
+      }, this.pageParam.historyUid ?? '')
+      if (total > 0 && this.reportedTotal != total && this.currentUserUid == this.pageParam.historyUid) {
         this.reportedTotal = total
         this.context.eventHub.emit(Event.ThreadViewed, this.pageParam.tid, total)
       }
+    } catch (err) {
+      console.warn(`Thread viewport unavailable: ${err.code}`)
     }
   }
 
@@ -2016,7 +2131,19 @@ struct SinglePostPage {
       })
       .edgeEffect(EdgeEffect.None)
       .onScrollVisibleContentChange((start: VisibleListContentInfo, end: VisibleListContentInfo) => {
-        this.recordViewHistory(start.index)
+        this.visibleStart = start.index
+        this.scheduleSample()
+      })
+      .onDidScroll(() => {
+        this.scheduleSample()
+      })
+      .onScrollStop(() => {
+        if (this.active()) {
+          clearTimeout(this.sampleTimer)
+          this.sampleTimer = undefined
+          this.recordViewport()
+          FlushThreadViewHistory(this.pageParam.tid)
+        }
       })
       .onTouch(this.pageToLoad == this.totalPage ? (event => {
         let newLoadingState = 0
