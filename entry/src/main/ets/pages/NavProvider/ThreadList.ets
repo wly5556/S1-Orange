@@ -325,7 +325,22 @@ struct ThreadListPage {
     }
   }
 
+  private onThreadViewed = (tid: string, total: number): void => {
+    const item = this.displayList.find(thread => thread.tid == tid)
+    if (item) {
+      this.updateNewCount(tid, Number(item.replies), total)
+    }
+  }
+
+  private updateNewCount(tid: string, replies: number, viewed: number): void {
+    const count = Math.max(0, replies + 1 - viewed)
+    if (Number.isFinite(count) && this.threadNewReplyCount.get(tid) !== String(count)) {
+      this.threadNewReplyCount.set(tid, String(count))
+    }
+  }
+
   aboutToAppear(): void {
+    this.context.eventHub.on(Event.ThreadViewed, this.onThreadViewed)
     this.requestPageData()
   }
 
@@ -338,6 +353,7 @@ struct ThreadListPage {
   }
 
   aboutToDisappear(): void {
+    this.context.eventHub.off(Event.ThreadViewed, this.onThreadViewed)
     this.waitHint.end()
   }
 
@@ -352,10 +368,7 @@ struct ThreadListPage {
   onRecommendPinnedUpdate() {
     this.recommendPinned.forEach(p => {
       if (p.viewedReply !== undefined) {
-        const newCount = p.replies + 1 - p.viewedReply
-        if (newCount >= 0) {
-          this.threadNewReplyCount.set(p.tid, newCount.toString())
-        }
+        this.updateNewCount(p.tid, p.replies, p.viewedReply)
       }
     })
     this.rebuildDisplayList()
@@ -456,19 +469,12 @@ struct ThreadListPage {
       const threadWithReplyCount = new Set<string>()
       v.Variables.forum_threadlist.forEach(v => {
         if (viewedThread[v.tid]) {
-          const replies = parseInt(v.replies) + 1 // v.replies没有计入主楼，而数据库记录的回帖数把主楼计入了，需要+1来匹配
-          const newCount = replies - viewedThread[v.tid]
-          const newCountStr = newCount.toString()
-          if (!isNaN(newCount) && newCount >= 0) {
-            if (this.threadNewReplyCount.get(v.tid) !== newCountStr) {
-              this.threadNewReplyCount.set(v.tid, newCountStr)
-            }
-            threadWithReplyCount.add(v.tid)
-          }
+          this.updateNewCount(v.tid, Number(v.replies), viewedThread[v.tid])
+          threadWithReplyCount.add(v.tid)
         }
       })
       for (const tid of this.threadNewReplyCount.keys()) {
-        if (!threadWithReplyCount.has(tid)) {
+        if (!threadWithReplyCount.has(tid) && !this.isRecommended(tid)) {
           this.threadNewReplyCount.delete(tid)
         }
       }
@@ -613,7 +619,7 @@ struct ThreadListPage {
                   typeid: threadInfo.item.typeid,
                   jumpToPage: -1,
                   subject: threadInfo.item.subject,
-                  replies: threadInfo.item.replies,
+                  replies: String(Number(threadInfo.item.replies) + 1),
                 }
                 openThreadPost(param, this.pathStack, ThreadOpenMotive.LastPage)
               }))
@@ -624,7 +630,7 @@ struct ThreadListPage {
                   fid: threadInfo.item.fid,
                   typeid: threadInfo.item.typeid,
                   subject: threadInfo.item.subject,
-                  replies: threadInfo.item.replies,
+                  replies: String(Number(threadInfo.item.replies) + 1),
                 }
                 openThreadPost(param, this.pathStack, ThreadOpenMotive.Content)
               })

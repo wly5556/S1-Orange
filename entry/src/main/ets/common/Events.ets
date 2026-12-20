@@ -1,4 +1,5 @@
 export enum Event {
+  ThreadViewed = 'EventThreadViewed',
   ThreadTypesInit = 'EventThreadTypesInit',
   OpenLoginDialog = 'EventOpenLoginDialog',
   LightModeThemeSwitched = 'EventLightModeThemeSwitched',

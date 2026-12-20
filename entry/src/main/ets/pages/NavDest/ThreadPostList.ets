@@ -124,7 +124,8 @@ export interface ThreadPostParam {
   jumpToPage?: number
   authorid?: string
   subject?: string // 若传入，则将用作初始值，直到从api获取到真实值
-  replies?: string
+  replies?: string // 含主楼，初始值仅用于导航
+  previousReply?: number
   jumpToPid?: string
   jumpToPidWithHighlight?: boolean
   openMotive?: ThreadOpenMotive
@@ -168,7 +169,9 @@ export struct ThreadPostList {
   }
   @State imgViewer: ImageViewerParam = { urls: [], startAt: 0 }
   @State imgViewerShow: boolean = false
-  @Provide('visiblePage') @Watch('currentPageChanged') currentPage: number = 1
+  @Provide('visiblePage') currentPage: number = 1
+  @Provide totalRequest: number = 0
+  @Provide @Watch('updateEntryUnread') appTotal: number = 0
   @Provide totalPage: number = 1
   @Provide @Watch('emptyPagesChanged') emptyPages: Set<number> = new Set
   @State jumpToPage: number = -1
@@ -222,19 +225,6 @@ export struct ThreadPostList {
     })
   }
 
-  // 页码一变化就先按整页记录历史：即使目标页还在加载、用户随即退出，也不会退回上一次的页码
-  recordPageHistory(page: number) {
-    if (page < 1 || this.pageParam.authorid !== undefined || !this.pageParam.subject || !this.pageParam.replies) {
-      return
-    }
-    RecordThreadViewHistory(this.pageParam.tid, this.pageParam.subject, '0', Date.now(),
-      estimatedRepliesForPage(page, this.pageParam.replies), page)
-  }
-
-  currentPageChanged() {
-    this.recordPageHistory(this.currentPage)
-  }
-
   onPageParamUpdate() {
     if (this.pageParam.replies == undefined) {
       return // 页面参数只有tid时的初始化情形，等待子页面回传正确的回帖数量
@@ -249,12 +239,6 @@ export struct ThreadPostList {
       // 历史页码可能因回帖数变化而超出总页数，落到最后一页而不是退回第一页
       this.jumpToPage = Math.max(1, Math.min(this.totalPage, jumpToPage))
       this.jumpToPageDone = true
-    }
-    if (this.pageParam.subject && this.pageParam.replies && this.pageParam.authorid === undefined) {
-      const recordPage = this.jumpToPageDone && this.jumpToPage > 0 ? this.jumpToPage : this.currentPage
-      RecordThreadViewHistory(this.pageParam.tid, this.pageParam.subject, this.pageParam.jumpToPid || '0', Date.now(),
-        estimatedRepliesForPage(recordPage, this.pageParam.replies), recordPage)
-      FlushThreadViewHistory(this.pageParam.tid)
     }
     this.updateEntryUnread()
   }
@@ -280,7 +264,7 @@ export struct ThreadPostList {
   updateEntryUnread(): void {
     let unread = 0
     if (this.lastReadFloorOnEntry > 0) {
-      const latest = parseInt(this.pageParam.replies ?? '0')
+      const latest = this.appTotal
       unread = latest > this.lastReadFloorOnEntry ? latest - this.lastReadFloorOnEntry : 0
     }
     if (this.entryUnreadFloors != unread) {
@@ -497,7 +481,6 @@ export struct ThreadPostList {
               pageIndex: this.currentPage,
               totalPage: this.totalPage,
               doJump: page => {
-                this.recordPageHistory(page)
                 this.jumpToPage = page
               }
             })
@@ -647,13 +630,13 @@ export struct ThreadPostList {
       if (pageParam.authorid === undefined) {
         const history = await QuerySingleViewHistory(pageParam.tid)
         if (history) {
+          pageParam.previousReply = history.reply
           this.lastReadFloorOnEntry = history.reply
           if (pageParam.jumpToPage == undefined && pageParam.jumpToPid == undefined) {
             const historyPage = history.page > 0 ? history.page : 1
             pageParam.jumpToPage = historyPage
             pageParam.jumpToPid = String(history.pid)
-            // 早期记录的回帖数可能未计入主楼，按页码补足，避免总页数少一页导致跳转失败
-            pageParam.replies = estimatedRepliesForPage(historyPage, String(history.reply))
+            pageParam.replies = estimatedRepliesForPage(historyPage, pageParam.replies ?? String(history.reply))
           }
         }
       }
@@ -754,6 +737,8 @@ const PinnedPostFloorIndex = -1
 @Component
 struct SinglePostPage {
   @Consume totalPage: number
+  @Consume totalRequest: number
+  @Consume appTotal: number
   @Consume('visiblePage') @Watch('visiblePageChanged') visiblePage: number
   @State threadNotExist: boolean = false
   @Consume @Watch('requestPostData') dataControlCounter: number
@@ -932,6 +917,9 @@ struct SinglePostPage {
   loadGuard: PageLoadGuard = new PageLoadGuard()
 
   visiblePageChanged() {
+    if (this.visiblePage == this.pageToLoad) {
+      this.applyTotal()
+    }
     if (this.scroller && typeof this.scroller.getItemIndex == 'function' &&
       typeof this.scroller.currentOffset == 'function') {
       const index = this.scroller.getItemIndex(0, this.scroller.currentOffset?.().yOffset ?? 0)
@@ -1017,14 +1005,11 @@ struct SinglePostPage {
   }
 
   processPostListV4(v: wrapper<PostListV4>) {
-    let rawPostList = v.Variables.postlist
-    if (rawPostList.length == 0) {
-      this.getUIContext().getPromptAction().showToast({
-        message: v.Message.messagestr || '未获取到帖文内容'
-      })
-      this.threadNotExist = true
-      this.loadingFinish()
-    } else {
+    const rawPostList = v.Variables.postlist ?? []
+    if (!this.mounted || !v.Variables.thread) {
+      return
+    }
+    if (rawPostList.length > 0) {
       this.postHidden.clear()
       this.postHiddenExpand.clear()
       this.postAttachment.clear()
@@ -1087,10 +1072,6 @@ struct SinglePostPage {
     if (this.pageParam.subject != latestTitle) {
       this.pageParam.subject = latestTitle
     }
-    const threadFloors = parseInt(v.Variables.thread.replies) + 1
-    if (parseInt(this.pageParam.replies ?? '0') < threadFloors) {
-      this.pageParam.replies = String(threadFloors)
-    }
     if (this.pageParam.fid === undefined) {
       this.pageParam.fid = v.Variables.thread.fid
     }
@@ -1120,18 +1101,38 @@ struct SinglePostPage {
     }
   }
 
-  processThreadDataApp(v: wrapperApp<ThreadDataApp>) {
-    if (parseInt(this.pageParam.replies ?? '0') < v.data.totalCount) {
-      this.pageParam.replies = String(v.data.totalCount)
+  processThreadDataApp(v: wrapperApp<ThreadDataApp>, cached: boolean = false): void {
+    if (!this.mounted || (cached && this.liveTotal > 0)) {
+      return
+    }
+    const total = Number(v.data.totalCount)
+    if (!cached && total > 0) {
+      this.liveTotal = total
+      this.liveRequest = this.requestId
+      if (this.visiblePage == this.pageToLoad) {
+        this.applyTotal()
+      }
+    } else if (cached && total > 0) {
+      this.cachedTotal = total
+      if (!this.pageParam.replies) {
+        this.pageParam.replies = String(total)
+      }
     }
     let postArray: PostViewModel[] = []
     const searchItems: PostSearchItem[] = []
     let rawPostList = v.data.list
-    if (rawPostList.length == 0 && this.pageToLoad > 1) {
-      this.loadingFinish()
-      this.emptyPages.add(this.pageToLoad)
+    if (rawPostList.length == 0) {
+      if (!cached) {
+        this.loadingFinish()
+        if (this.pageToLoad > 1) {
+          this.emptyPages.add(this.pageToLoad)
+        } else {
+          this.getUIContext().getPromptAction().showToast({ message: v.message || '未获取到帖文内容' })
+        }
+      }
       return
     }
+    this.threadNotExist = false
     this.imgUrl = []
     this.postStringify.clear()
     this.mdRendered.clear()
@@ -1303,6 +1304,9 @@ struct SinglePostPage {
       return
     }
     this.loadingBegin()
+    const requestId = ++threadPostPageInstanceSeq
+    this.requestId = requestId
+    this.requestFailed = false
 
     session.join(
       (): Promise<wrapper<PostListV4>> =>
@@ -1316,7 +1320,7 @@ struct SinglePostPage {
       .then((v): void => this.processPostListV4(v))
       .catch(async (res: RequestError): Promise<void> => {
         if (res.type == 'Response') {
-          if (res.data.statusCode == 404) {
+          if (res.data.statusCode == 404 && this.pidMap.length == 0) {
             this.threadNotExist = true
           }
         }
@@ -1333,19 +1337,52 @@ struct SinglePostPage {
         .ensureJSON()
         .appToken()
         .cache((v): void => {
-          this.processThreadDataApp(v)
-          this.cacheHintTimer.begin()
+          if (requestId == this.requestId && this.mounted && !this.networkDone) {
+            this.processThreadDataApp(v, true)
+            if (!this.requestFailed) {
+              this.cacheHintTimer.begin()
+            }
+          }
         }, this.postDataSource.totalCount() > 0)
         .post({
           tid: this.pageParam.tid,
           pageNo: this.pageToLoad,
           uid: this.pageParam.authorid || ''
         }))
-      .then((v): void => this.processThreadDataApp(v))
-      .catch(() => {
-        this.loadingFinish()
+      .then((v): void => {
+        if (requestId == this.requestId && this.mounted) {
+          this.networkDone = true
+          this.processThreadDataApp(v)
+        }
       })
-      .finally((): void => this.cacheHintTimer.end())
+      .catch(() => {
+        if (requestId == this.requestId && this.mounted) {
+          this.requestFailed = true
+          this.loadingFinish()
+        }
+      })
+      .finally((): void => {
+        if (requestId == this.requestId) {
+          this.cacheHintTimer.end()
+        }
+      })
+  }
+
+  private mounted: boolean = false
+  private requestId: number = 0
+  private liveRequest: number = 0
+  private networkDone: boolean = false
+  private requestFailed: boolean = false
+  private cachedTotal: number = 0
+  private liveTotal: number = 0
+  private reportedTotal: number = 0
+
+  private applyTotal(): void {
+    if (this.liveTotal > 0 && this.liveRequest > this.totalRequest) {
+      this.totalRequest = this.liveRequest
+      this.appTotal = this.liveTotal
+      this.pageParam.replies = String(this.liveTotal)
+    }
   }
 
   postDatetimeUpdateTimer?: number
@@ -1355,12 +1392,14 @@ struct SinglePostPage {
   }
 
   aboutToAppear(): void {
+    this.mounted = true
     this.bottomSafeHeight = this.bottomSafeTargetHeight()
     this.requestPostData()
     this.postDatetimeUpdateTimer = setInterval((): void => this.updatePostDatetime(), 60 * 1000)
   }
 
   aboutToDisappear(): void {
+    this.mounted = false
     clearInterval(this.postDatetimeUpdateTimer)
     this.cacheHintTimer.end()
     const offset = this.scroller.currentOffset()
@@ -1376,11 +1415,19 @@ struct SinglePostPage {
     }
   }
 
-  recordViewHistory(postIndex: number) {
-    if (this.visiblePage == this.pageToLoad && this.isLoading == false && this.pageParam.authorid === undefined &&
-      this.pageParam.subject && this.pageParam.replies) {
+  recordViewHistory(postIndex: number): void {
+    if (this.visiblePage != this.pageToLoad || this.isLoading || this.pageParam.authorid !== undefined ||
+      !this.pageParam.subject || !this.pidMap[postIndex]) {
+      return
+    }
+    const total = this.appTotal || this.pageParam.previousReply || this.cachedTotal
+    if (total > 0) {
       RecordThreadViewHistory(this.pageParam.tid, this.pageParam.subject, this.pidMap[postIndex], Date.now(),
-        estimatedRepliesForPage(this.pageToLoad, this.pageParam.replies), this.pageToLoad)
+        String(total), this.pageToLoad)
+      if (this.reportedTotal != total) {
+        this.reportedTotal = total
+        this.context.eventHub.emit(Event.ThreadViewed, this.pageParam.tid, total)
+      }
     }
   }
 

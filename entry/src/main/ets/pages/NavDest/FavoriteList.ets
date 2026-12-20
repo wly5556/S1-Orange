@@ -348,7 +348,7 @@ struct FavItemEntry {
         const param: ThreadPostParam = {
           tid: this.item.id.toString(),
           subject: this.item.title,
-          replies: this.item.replies.toString(),
+          replies: String(Number(this.item.replies) + 1),
         }
         openThreadPost(param, this.pathStack, ThreadOpenMotive.Content)
       },
