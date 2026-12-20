@@ -103,6 +103,9 @@ function normalizeViewHistoryList(data: ViewHistoryItem[] | undefined): ViewHist
         pid: item.pid,
         date: item.date,
         reply: item.reply,
+        item_index: Number.isInteger(item.item_index) && item.item_index! >= 0 ? item.item_index : 0,
+        item_offset: Number.isFinite(item.item_offset) && item.item_offset! >= 0 ? item.item_offset : 0,
+        outer_offset: Number.isFinite(item.outer_offset) && item.outer_offset! >= 0 ? item.outer_offset : 0,
         page: item.page
       })
     }
