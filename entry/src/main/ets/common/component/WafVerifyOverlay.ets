@@ -10,11 +10,17 @@ import { persistCurrentCookie } from '../account/AccountManager'
 
 const SITE_URL = 'https://stage1st.com/2b/'
 
+const DEFAULT_SCALE = 75
+const WEB_WIDTH = 328
+const WEB_HEIGHT = 272
+const CONTROLS_HEIGHT = 68
+
 class WafOverlayPosition {
   private store: preferences.Preferences | undefined = undefined
   private loaded: boolean = false
   xRatio: number = 0
   yRatio: number = 0
+  scale: number = DEFAULT_SCALE
 
   init(ctx: common.UIAbilityContext): void {
     if (this.loaded) {
@@ -24,24 +30,27 @@ class WafOverlayPosition {
       this.store = preferences.getPreferencesSync(ctx, { name: 'waf_overlay_position' })
       this.xRatio = this.store.getSync('xRatio', 0) as number
       this.yRatio = this.store.getSync('yRatio', 0) as number
+      this.scale = this.store.getSync('scale', DEFAULT_SCALE) as number
     } catch (e) {
       console.info(`[WAF] overlay position load failed: ${JSON.stringify(e)}`)
     }
     this.loaded = true
   }
 
-  update(xRatio: number, yRatio: number): void {
-    if (this.xRatio == xRatio && this.yRatio == yRatio) {
+  update(xRatio: number, yRatio: number, scale: number): void {
+    if (this.xRatio == xRatio && this.yRatio == yRatio && this.scale == scale) {
       return
     }
     this.xRatio = xRatio
     this.yRatio = yRatio
+    this.scale = scale
     if (this.store == undefined) {
       return
     }
     try {
       this.store.putSync('xRatio', xRatio)
       this.store.putSync('yRatio', yRatio)
+      this.store.putSync('scale', scale)
       this.store.flush()
     } catch (e) {
       console.info(`[WAF] overlay position save failed: ${JSON.stringify(e)}`)
@@ -86,7 +95,13 @@ export struct WafVerifyOverlay {
   @State positionReady: boolean = false
   @State offsetX: number = 0
   @State offsetY: number = 0
-  controller: webview.WebviewController = new webview.WebviewController()
+  @State resizing: boolean = false
+  @State webScale: number = DEFAULT_SCALE
+  private controller: webview.WebviewController = new webview.WebviewController()
+  private resizeX: number = 0
+  private resizeY: number = 0
+  private startScale: number = DEFAULT_SCALE
+  private closed: boolean = false
   private initialClearance: string = ''
   private areaWidth: number = 0
   private areaHeight: number = 0
@@ -98,6 +113,7 @@ export struct WafVerifyOverlay {
   aboutToAppear(): void {
     wafVerifyStats.init(getContext(this) as common.UIAbilityContext)
     wafOverlayPosition.init(getContext(this) as common.UIAbilityContext)
+    this.webScale = wafOverlayPosition.scale
     this.todayCount = wafVerifyStats.todayCount()
     try {
       webview.WebCookieManager.clearAllCookiesSync()
@@ -123,6 +139,10 @@ export struct WafVerifyOverlay {
         this.positionReady = true
       }
     }, 400)
+  }
+
+  aboutToDisappear(): void {
+    this.closed = true
   }
 
   private readCookie(): string {
@@ -159,8 +179,8 @@ export struct WafVerifyOverlay {
     persistCurrentCookie(jar)
   }
 
-  private onPageLoaded(): void {
-    if (!wafGate.isVerifying()) {
+  private onPageLoaded(controller: webview.WebviewController): void {
+    if (this.closed || this.resizing || this.controller !== controller || !wafGate.isVerifying()) {
       return
     }
     if (this.checkClearance()) {
@@ -184,11 +204,12 @@ export struct WafVerifyOverlay {
   }
 
   private checkImageLoaded(): void {
+    const controller = this.controller
     try {
-      this.controller.runJavaScript(
+      controller.runJavaScript(
         'document.contentType.indexOf("image/") == 0 && document.images.length > 0 && document.images[0].naturalWidth > 0')
         .then((result: string) => {
-          if (result.indexOf('true') >= 0) {
+          if (!this.closed && !this.resizing && this.controller === controller && result.indexOf('true') >= 0) {
             wafGate.finish(true)
           }
         })
@@ -216,6 +237,7 @@ export struct WafVerifyOverlay {
     if (this.areaWidth <= 0 || this.areaHeight <= 0) {
       return
     }
+    this.webScale = this.fitScale(wafOverlayPosition.scale)
     this.moveTo(wafOverlayPosition.xRatio * this.areaWidth, wafOverlayPosition.yRatio * this.areaHeight)
   }
 
@@ -226,6 +248,62 @@ export struct WafVerifyOverlay {
     this.getUIContext().animateTo({ duration: 180, curve: Curve.FastOutSlowIn }, () => {
       this.dragging = dragging
     })
+  }
+
+  private fitScale(value: number): number {
+    const max = Math.floor(DEFAULT_SCALE * Math.min(this.areaWidth / WEB_WIDTH,
+      (this.areaHeight * 0.8 - CONTROLS_HEIGHT) / WEB_HEIGHT))
+    return Math.max(55, Math.min(125, max, Math.round(value)))
+  }
+
+  private saveGeometry(): void {
+    if (this.areaWidth > 0 && this.areaHeight > 0) {
+      wafOverlayPosition.update(this.offsetX / this.areaWidth, this.offsetY / this.areaHeight, this.webScale)
+    }
+  }
+
+  private resize(event: TouchEvent): void {
+    event.stopPropagation()
+    if (event.type == TouchType.Down) {
+      this.resizeX = event.touches[0].windowX
+      this.resizeY = event.touches[0].windowY
+      this.dragStartX = this.offsetX
+      this.dragStartY = this.offsetY
+      this.startScale = this.webScale
+      this.resizing = true
+    } else if (this.resizing && event.type == TouchType.Move) {
+      const dx = event.touches[0].windowX - this.resizeX
+      const dy = event.touches[0].windowY - this.resizeY
+      const delta = (dx * WEB_WIDTH + dy * WEB_HEIGHT) / (WEB_WIDTH * WEB_WIDTH + WEB_HEIGHT * WEB_HEIGHT)
+      this.webScale = this.fitScale(this.startScale + delta * DEFAULT_SCALE)
+      const change = (this.webScale - this.startScale) / DEFAULT_SCALE
+      this.dialogWidth = WEB_WIDTH * this.webScale / DEFAULT_SCALE
+      this.dialogHeight = CONTROLS_HEIGHT + WEB_HEIGHT * this.webScale / DEFAULT_SCALE
+      this.moveTo(this.dragStartX + WEB_WIDTH * change / 2, this.dragStartY + WEB_HEIGHT * change / 2)
+    } else if (this.resizing && (event.type == TouchType.Up || event.type == TouchType.Cancel)) {
+      this.saveGeometry()
+      this.controller = new webview.WebviewController()
+      this.resizing = false
+    }
+  }
+
+  @Builder
+  verificationWeb(controller: webview.WebviewController) {
+    Web({ src: this.verifyUrl, controller: controller })
+      .metaViewport(true)
+      .overviewModeAccess(false)
+      .initialScale(this.webScale)
+      .zoomAccess(false)
+      .darkMode(this.appTheme.isDark ? WebDarkMode.On : WebDarkMode.Off)
+      .forceDarkAccess(this.appTheme.isDark)
+      .overScrollMode(OverScrollMode.NEVER)
+      .horizontalScrollBarAccess(false)
+      .verticalScrollBarAccess(false)
+      .onPageEnd(() => {
+        this.onPageLoaded(controller)
+      })
+      .width('100%')
+      .height('100%')
   }
 
   build() {
@@ -260,34 +338,32 @@ export struct WafVerifyOverlay {
             })
             .onActionEnd(() => {
               this.setDragging(false)
-              if (this.areaWidth > 0 && this.areaHeight > 0) {
-                wafOverlayPosition.update(this.offsetX / this.areaWidth, this.offsetY / this.areaHeight)
-              }
+              this.saveGeometry()
             })
             .onActionCancel(() => {
               this.setDragging(false)
             })
         )
 
-        Web({ src: this.verifyUrl, controller: this.controller })
-          .metaViewport(true)
-          .overviewModeAccess(false)
-          .initialScale(75)
-          .zoomAccess(false)
-          .darkMode(this.appTheme.isDark ? WebDarkMode.On : WebDarkMode.Off)
-          .forceDarkAccess(this.appTheme.isDark)
-          .overScrollMode(OverScrollMode.NEVER)
-          .horizontalScrollBarAccess(false)
-          .verticalScrollBarAccess(false)
-          .onPageEnd(() => {
-            this.onPageLoaded()
-          })
-          .width('100%')
-          .layoutWeight(1)
+        Stack() {
+          if (this.resizing) {
+            Text(`拖拽以调整窗口大小\n当前比例 ${this.webScale}%`)
+              .fontColor(this.appTheme.fontPrimary)
+              .fontSize(16)
+              .textAlign(TextAlign.Center)
+          } else {
+            this.verificationWeb(this.controller)
+          }
+        }
+        .width('100%')
+        .layoutWeight(1)
 
         Row() {
           Text(`今日已完成 ${this.todayCount} 次验证`)
             .fontSize(14)
+            .maxLines(1)
+            .minFontSize(10)
+            .maxFontSize(14)
             .fontColor(this.appTheme.fontSecondary)
             .textAlign(TextAlign.Center)
             .layoutWeight(1)
@@ -297,17 +373,33 @@ export struct WafVerifyOverlay {
             .fontSize(15)
             .fontColor(this.appTheme.fontEmphasize)
             .buttonStyle(ButtonStyleMode.NORMAL)
-            .margin({ left: 12 })
+            .margin({ left: 6 })
             .onClick(() => {
               this.onDone()
             })
+
+          Stack({ alignContent: Alignment.BottomEnd }) {
+            Row()
+              .width(20)
+              .height(20)
+              .borderWidth({ right: 4, bottom: 4 })
+              .borderRadius({ bottomRight: 16 })
+              .borderColor(this.appTheme.fontPrimary)
+              .opacity(this.resizing ? 1 : 0.35)
+              .margin({ right: 4, bottom: 4 })
+          }
+          .width(40)
+          .height(48)
+          .hitTestBehavior(HitTestMode.Block)
+          .onTouch((event: TouchEvent) => this.resize(event))
+          .accessibilityText('调整验证窗口大小')
         }
         .width('100%')
-        .padding({ left: 16, right: 16, top: 4, bottom: 8 })
+        .height(48)
+        .padding({ left: 12 })
       }
-      // 只缩放网页，保留顶部拖动条和底部操作区的尺寸。
-      .width(328)
-      .height(340)
+      .width(WEB_WIDTH * this.webScale / DEFAULT_SCALE)
+      .height(CONTROLS_HEIGHT + WEB_HEIGHT * this.webScale / DEFAULT_SCALE)
       .constraintSize({ maxWidth: '100%', maxHeight: '80%' })
       .backgroundColor(this.appTheme.backgroundPrimary)
       .borderRadius(16)
