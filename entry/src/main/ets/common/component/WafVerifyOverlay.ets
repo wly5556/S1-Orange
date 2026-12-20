@@ -292,7 +292,8 @@ export struct WafVerifyOverlay {
     Web({ src: this.verifyUrl, controller: controller })
       .metaViewport(true)
       .overviewModeAccess(false)
-      .initialScale(this.webScale)
+      // ArkWeb 会依据网页 viewport 调整初始缩放。固定排版尺寸，交给 ArkUI 等比缩放。
+      .initialScale(100)
       .zoomAccess(false)
       .darkMode(this.appTheme.isDark ? WebDarkMode.On : WebDarkMode.Off)
       .forceDarkAccess(this.appTheme.isDark)
@@ -302,8 +303,9 @@ export struct WafVerifyOverlay {
       .onPageEnd(() => {
         this.onPageLoaded(controller)
       })
-      .width('100%')
-      .height('100%')
+      .width(WEB_WIDTH * 100 / DEFAULT_SCALE)
+      .height(WEB_HEIGHT * 100 / DEFAULT_SCALE)
+      .scale({ x: this.webScale / 100, y: this.webScale / 100 })
   }
 
   build() {
@@ -357,6 +359,7 @@ export struct WafVerifyOverlay {
         }
         .width('100%')
         .layoutWeight(1)
+        .clip(true)
 
         Row() {
           Text(`今日已完成 ${this.todayCount} 次验证`)
