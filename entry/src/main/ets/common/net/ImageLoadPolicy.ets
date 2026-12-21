@@ -4,18 +4,19 @@ import { PropKey } from '../Constants'
 
 export class ImageLoadPolicy {
   private monitor?: connection.NetConnection
-  private mode?: ImageLoadMode
   private registered: boolean = false
 
   update(mode: ImageLoadMode, foreground: boolean): void {
-    const activeMode = mode == ImageLoadMode.wifi && !foreground ? ImageLoadMode.manual : mode
-    if (activeMode == this.mode) {
+    if (mode != ImageLoadMode.wifi) {
+      this.stop()
+      this.setAllowed(mode == ImageLoadMode.always)
       return
     }
-    this.mode = activeMode
-    this.stop()
-    AppStorage.setOrCreate(PropKey.autoLoadImages, activeMode == ImageLoadMode.always)
-    if (activeMode != ImageLoadMode.wifi) {
+    if (!foreground) {
+      this.stop()
+      return
+    }
+    if (this.monitor) {
       return
     }
 
@@ -31,11 +32,12 @@ export class ImageLoadPolicy {
           const net = connection.getDefaultNetSync()
           const wifi = net.netId > 0 && connection.getNetCapabilitiesSync(net).bearerTypes
             .includes(connection.NetBearType.BEARER_WIFI)
-          AppStorage.setOrCreate(PropKey.autoLoadImages, wifi)
+          this.setAllowed(wifi)
         } catch (err) {
-          AppStorage.setOrCreate(PropKey.autoLoadImages, false)
+          this.setAllowed(false)
         }
       }
+      refresh()
       monitor.on('netAvailable', refresh)
       monitor.on('netCapabilitiesChange', refresh)
       monitor.on('netLost', refresh)
@@ -43,17 +45,23 @@ export class ImageLoadPolicy {
         if (err) {
           if (this.monitor === monitor) {
             this.monitor = undefined
-            AppStorage.setOrCreate(PropKey.autoLoadImages, false)
+            this.setAllowed(false)
           }
         } else if (this.monitor === monitor) {
           this.registered = true
-          refresh()
         } else {
           this.unregister(monitor)
         }
       })
     } catch (err) {
       this.monitor = undefined
+      this.setAllowed(false)
+    }
+  }
+
+  private setAllowed(allowed: boolean): void {
+    if (AppStorage.get<boolean>(PropKey.autoLoadImages) !== allowed) {
+      AppStorage.setOrCreate(PropKey.autoLoadImages, allowed)
     }
   }
 
