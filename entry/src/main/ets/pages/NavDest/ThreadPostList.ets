@@ -1175,10 +1175,7 @@ struct SinglePostPage {
         this.mdRendered.set(vm.pid, mdNode)
         this.mdRenderShow.set(vm.pid, true)
       }
-      // 旧记录的偏移量相对整楼。恢复该条时沿用整楼布局，避免把偏移截断在第一段。
-      const legacyOffset = vm.pid == this.pageParam.jumpToPid && this.pageParam.resumePart == -1 &&
-        (this.pageParam.resumeOffset ?? 0) > 0
-      if (!mdNode && !legacyOffset && plaintextPost.length >= LONG_POST_TEXT_LENGTH &&
+      if (!mdNode && plaintextPost.length >= LONG_POST_TEXT_LENGTH &&
         !(index == 0 && this.pageToLoad == 1)) {
         const parts = splitPostText(post.node)
         if (parts.length > 0) {
