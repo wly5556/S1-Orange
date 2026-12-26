@@ -743,6 +743,13 @@ export function optimizeSpans(roots: UIRootNode[]): SpanStats {
 }
 
 
+export function singlePlainText(nodes: UIRootNode[]): boolean {
+  return nodes.length == 1 &&
+    nodes[0].type == UINodeName.Text &&
+    nodes[0].block.length == 1 &&
+    isUnstyledTextNode(nodes[0].block[0])
+}
+
 export class PostRenderItem {
   root?: UIRootNode = undefined
   images?: GridImage[] = undefined
@@ -1028,13 +1035,7 @@ export function ThreadPostUINodeRender(param: ThreadPostUINodeRenderParam) {
   } else if (param.uiRoot.type == UINodeName.Table) {
     Scroll() {
       Column() {
-        ForEach(param.uiRoot.block,
-          (node: GeneralNode, index: number) => {
-            if (node.name == UINodeName.Tr && node.nestedGeneralNode) {
-              TableRowBuilder(node.nestedGeneralNode, param,
-                tableColumnWidths(param.uiRoot.block, param.fontSize))
-            }
-          }, (node: GeneralNode, index: number) => index.toString())
+        TableRowsBuilder(param, tableColumnWidths(param.uiRoot.block, param.fontSize))
       }.constraintSize({
         minWidth: '100%'
       }).alignItems(HorizontalAlign.Start)
@@ -1049,6 +1050,15 @@ export function ThreadPostUINodeRender(param: ThreadPostUINodeRenderParam) {
     })
     .width('100%')
   }
+}
+
+@Builder
+function TableRowsBuilder(param: ThreadPostUINodeRenderParam, widths: number[]) {
+  ForEach(param.uiRoot.block, (node: GeneralNode, index: number) => {
+    if (node.name == UINodeName.Tr && node.nestedGeneralNode) {
+      TableRowBuilder(node.nestedGeneralNode, param, widths)
+    }
+  }, (node: GeneralNode, index: number) => index.toString())
 }
 
 @Builder

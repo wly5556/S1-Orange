@@ -56,6 +56,7 @@ import {
 } from './WriteReply'
 import {
   groupPostNodes,
+  singlePlainText,
   LONG_POST_TEXT_LENGTH,
   splitPostText,
   parseXML,
@@ -1799,35 +1800,46 @@ struct SinglePostPage {
 
   @LocalBuilder
   buildPostContent(nodes: UIRootNode[], pid: string) {
-    ForEach(groupPostNodes(nodes, WaterfallColumnCount[this.appState.postImageWaterfall],
-      this.appState.postImageWaterfallMinCount), (renderItem: PostRenderItem) => {
-      ThreadPostUINodeRender({
-        uiRoot: renderItem.root!,
-        imageRun: renderItem.images,
-        appTheme: this.appTheme,
-        fontSize: this.appState.fontSize,
-        lineSpace: this.appState.contentLineSpace,
-        fontSizeOverride: this.appState.fontSizeOverride,
-        copyOption: this.appState ? CopyOptions.LocalDevice : CopyOptions.None,
-        onLinkClick: (href: string): void => {
-          openS1LinkLike(href, this.pathStack, this.context, this.pageParam.subject,
-            this.pageParam.replies, true, this.pageParam.tid)
-        },
-        onImgClick: (url: string, index: number): void => {
-          this.openImageViewer(this.imgUrl, index)
-        },
-        getAttachInfo: (aid: string): Attachment | undefined => this.getAttachInfo(pid, aid),
-        lazyLoadImage: true,
-        imageWaterfallColumns: WaterfallColumnCount[this.appState.postImageWaterfall],
-        adjustColorForDarkMode: this.appTheme.isDark && this.appState.darkModeContentColorAdjust,
-        contentTextColor: contentTextColor(this.appState, this.appTheme.isDark),
-        ignorePostColor: this.appState.postColorMode == PostColorMode.ignorePostColor
-      })
-    },
-      (renderItem: PostRenderItem, index: number) => index.toString() + this.appState.fontSize +
-        this.appState.fontSizeOverride + this.appState.darkModeContentColorAdjust + this.appTheme.isDark +
-        this.appState.textColorLight + this.appState.textColorDark + this.appState.postColorMode +
-        this.appState.postImageWaterfall + this.appState.postImageWaterfallMinCount)
+    if (singlePlainText(nodes)) {
+      Text() {
+        Span(nodes[0].block[0].content)
+          .fontColor(contentTextColor(this.appState, this.appTheme.isDark))
+          .fontSize(FontSizeEnum[this.appState.fontSize].vp16)
+      }.width('100%')
+      .copyOption(this.appState ? CopyOptions.LocalDevice : CopyOptions.None)
+      .textAlign(nodes[0].textAlign)
+      .lineSpacing({ value: this.appState.contentLineSpace, unit: LengthUnit.VP })
+    } else {
+      ForEach(groupPostNodes(nodes, WaterfallColumnCount[this.appState.postImageWaterfall],
+        this.appState.postImageWaterfallMinCount), (renderItem: PostRenderItem) => {
+        ThreadPostUINodeRender({
+          uiRoot: renderItem.root!,
+          imageRun: renderItem.images,
+          appTheme: this.appTheme,
+          fontSize: this.appState.fontSize,
+          lineSpace: this.appState.contentLineSpace,
+          fontSizeOverride: this.appState.fontSizeOverride,
+          copyOption: this.appState ? CopyOptions.LocalDevice : CopyOptions.None,
+          onLinkClick: (href: string): void => {
+            openS1LinkLike(href, this.pathStack, this.context, this.pageParam.subject,
+              this.pageParam.replies, true, this.pageParam.tid)
+          },
+          onImgClick: (url: string, index: number): void => {
+            this.openImageViewer(this.imgUrl, index)
+          },
+          getAttachInfo: (aid: string): Attachment | undefined => this.getAttachInfo(pid, aid),
+          lazyLoadImage: true,
+          imageWaterfallColumns: WaterfallColumnCount[this.appState.postImageWaterfall],
+          adjustColorForDarkMode: this.appTheme.isDark && this.appState.darkModeContentColorAdjust,
+          contentTextColor: contentTextColor(this.appState, this.appTheme.isDark),
+          ignorePostColor: this.appState.postColorMode == PostColorMode.ignorePostColor
+        })
+      },
+        (renderItem: PostRenderItem, index: number) => index.toString() + this.appState.fontSize +
+          this.appState.fontSizeOverride + this.appState.darkModeContentColorAdjust + this.appTheme.isDark +
+          this.appState.textColorLight + this.appState.textColorDark + this.appState.postColorMode +
+          this.appState.postImageWaterfall + this.appState.postImageWaterfallMinCount)
+    }
   }
 
   @LocalBuilder
@@ -2244,7 +2256,9 @@ struct SinglePostPage {
               break
           }
         }
-        animateTo(SpringCurve, () => this.showBottomLoading = newLoadingState)
+        if (this.showBottomLoading != newLoadingState) {
+          animateTo(SpringCurve, () => this.showBottomLoading = newLoadingState)
+        }
       }) : () => {
       })
       .translate({ y: this.showBottomLoading * -BOTTOM_LOADING_AREA })
