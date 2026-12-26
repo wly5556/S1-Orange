@@ -7,6 +7,7 @@ import { PropKey } from '../Constants'
 import { AppThemeColor } from '../theme/basic/basic'
 import { userCookieString, setUserCookie } from '../../api/request'
 import { persistCurrentCookie } from '../account/AccountManager'
+import { SpringCurve } from '../Animation'
 
 const SITE_URL = 'https://stage1st.com/2b/'
 
@@ -14,6 +15,10 @@ const DEFAULT_SCALE = 75
 const WEB_WIDTH = 328
 const WEB_HEIGHT = 272
 const CONTROLS_HEIGHT = 68
+const AUTO_MOVE_INTERVAL_MS = 300
+const HANDLE_HEIGHT = 20
+const OPTIONS_HEIGHT = 50
+const OPTIONS_GAP = 20
 
 class WafOverlayPosition {
   private store: preferences.Preferences | undefined = undefined
@@ -21,6 +26,7 @@ class WafOverlayPosition {
   xRatio: number = 0
   yRatio: number = 0
   scale: number = DEFAULT_SCALE
+  autoMove?: boolean
 
   init(ctx: common.UIAbilityContext): void {
     if (this.loaded) {
@@ -31,10 +37,23 @@ class WafOverlayPosition {
       this.xRatio = this.store.getSync('xRatio', 0) as number
       this.yRatio = this.store.getSync('yRatio', 0) as number
       this.scale = this.store.getSync('scale', DEFAULT_SCALE) as number
+      if (this.store.hasSync('autoMove')) {
+        this.autoMove = this.store.getSync('autoMove', true) as boolean
+      }
     } catch (e) {
       console.info(`[WAF] overlay position load failed: ${JSON.stringify(e)}`)
     }
     this.loaded = true
+  }
+
+  setAutoMove(enabled: boolean): void {
+    this.autoMove = enabled
+    try {
+      this.store?.putSync('autoMove', enabled)
+      this.store?.flush()
+    } catch (e) {
+      console.info(`[WAF] auto move preference save failed: ${JSON.stringify(e)}`)
+    }
   }
 
   update(xRatio: number, yRatio: number, scale: number): void {
@@ -92,6 +111,8 @@ export struct WafVerifyOverlay {
   @Consume appTheme: AppThemeColor
   @State todayCount: number = 0
   @State dragging: boolean = false
+  @State showOptions: boolean = false
+  @State autoMove: boolean = true
   @State positionReady: boolean = false
   @State offsetX: number = 0
   @State offsetY: number = 0
@@ -103,10 +124,11 @@ export struct WafVerifyOverlay {
   private startScale: number = DEFAULT_SCALE
   private closed: boolean = false
   private initialClearance: string = ''
-  private areaWidth: number = 0
-  private areaHeight: number = 0
+  @State areaWidth: number = 0
+  @State areaHeight: number = 0
   private dialogWidth: number = 0
-  private dialogHeight: number = 0
+  @State dialogHeight: number = 0
+  private lastAutoMove: number = 0
   private dragStartX: number = 0
   private dragStartY: number = 0
 
@@ -114,6 +136,8 @@ export struct WafVerifyOverlay {
     wafVerifyStats.init(getContext(this) as common.UIAbilityContext)
     wafOverlayPosition.init(getContext(this) as common.UIAbilityContext)
     this.webScale = wafOverlayPosition.scale
+    this.autoMove = wafOverlayPosition.autoMove ?? true
+    this.showOptions = wafOverlayPosition.autoMove === undefined
     this.todayCount = wafVerifyStats.todayCount()
     try {
       webview.WebCookieManager.clearAllCookiesSync()
@@ -233,6 +257,25 @@ export struct WafVerifyOverlay {
     this.offsetY = Math.min(maxY, Math.max(-maxY, y))
   }
 
+  private onBackdropClick(event: ClickEvent): void {
+    this.showOptions = false
+    const now = Date.now()
+    if (!this.autoMove || this.dragging || this.resizing || this.dialogWidth <= 0 || this.dialogHeight <= 0 ||
+      now - this.lastAutoMove < AUTO_MOVE_INTERVAL_MS) {
+      return
+    }
+    const x = event.x - this.areaWidth / 2
+    const y = event.y - this.areaHeight / 2
+    if (Math.abs(x - this.offsetX) <= this.dialogWidth / 2 && Math.abs(y - this.offsetY) <= this.dialogHeight / 2) {
+      return
+    }
+    this.lastAutoMove = now
+    this.getUIContext().animateTo({ duration: 260, curve: Curve.FastOutSlowIn }, () => {
+      this.moveTo(x + (0.5 - 0.18) * this.dialogWidth, y + (0.5 - 0.48) * this.dialogHeight)
+    })
+    this.saveGeometry()
+  }
+
   private restorePosition(): void {
     if (this.areaWidth <= 0 || this.areaHeight <= 0) {
       return
@@ -265,6 +308,7 @@ export struct WafVerifyOverlay {
   private resize(event: TouchEvent): void {
     event.stopPropagation()
     if (event.type == TouchType.Down) {
+      this.showOptions = false
       this.resizeX = event.touches[0].windowX
       this.resizeY = event.touches[0].windowY
       this.dragStartX = this.offsetX
@@ -285,6 +329,65 @@ export struct WafVerifyOverlay {
       this.controller = new webview.WebviewController()
       this.resizing = false
     }
+  }
+
+  private handleY(): number {
+    return this.offsetY - (this.dialogHeight - HANDLE_HEIGHT) / 2
+  }
+
+  private optionsBelow(): boolean {
+    return this.areaHeight / 2 + this.handleY() < OPTIONS_HEIGHT + OPTIONS_GAP + 8
+  }
+
+  private optionsWidth(): number {
+    return Math.min(272, this.areaWidth - 16)
+  }
+
+  private optionsX(): number {
+    const limit = (this.areaWidth - this.optionsWidth()) / 2 - 8
+    return Math.max(-limit, Math.min(this.offsetX, limit))
+  }
+
+  @Builder
+  moveOptions() {
+    Stack() {
+      Row({ space: 12 }) {
+        Text('弹窗自动移动到点击位置')
+          .fontSize(15)
+          .fontColor(this.appTheme.fontPrimary)
+          .layoutWeight(1)
+        Toggle({ type: ToggleType.Switch, isOn: this.autoMove })
+          .accessibilityText('弹窗自动移动到点击位置')
+          .onChange((enabled: boolean) => {
+            this.autoMove = enabled
+            wafOverlayPosition.setAutoMove(enabled)
+          })
+      }
+      .width('100%')
+      .height('100%')
+      .padding({ left: 16, right: 12 })
+      .backgroundColor(this.appTheme.backgroundPrimary)
+      .borderRadius(16)
+    }
+    .width(this.optionsWidth())
+    .height(OPTIONS_HEIGHT)
+    .borderRadius(16)
+    .shadow(ShadowStyle.OUTER_FLOATING_MD)
+    .translate({
+      x: this.optionsX(),
+      y: this.handleY() + (this.optionsBelow() ? 1 : -1) * (OPTIONS_HEIGHT / 2 + OPTIONS_GAP)
+    })
+    // 以三点在气泡内的相对坐标为缩放中心，贴边让位后仍从三点展开。
+    .transition(TransitionEffect.scale({
+      x: 0.15, y: 0.15,
+      centerX: this.optionsWidth() / 2 + this.offsetX - this.optionsX(),
+      centerY: this.optionsBelow() ? -OPTIONS_GAP : OPTIONS_HEIGHT + OPTIONS_GAP
+    }).combine(TransitionEffect.OPACITY).animation(SpringCurve))
+    .onAppear(() => {
+      if (wafOverlayPosition.autoMove === undefined) {
+        wafOverlayPosition.setAutoMove(true)
+      }
+    })
   }
 
   @Builder
@@ -315,22 +418,34 @@ export struct WafVerifyOverlay {
         .height('100%')
         .backgroundColor('#66000000')
         .hitTestBehavior(HitTestMode.Block)
+        .onClick((event: ClickEvent) => this.onBackdropClick(event))
 
       Column() {
         Row() {
-          Row()
-            .width(40)
-            .height(4)
-            .borderRadius(2)
-            .backgroundColor(this.appTheme.fontPrimary)
-            .opacity(this.dragging ? 1 : 0.35)
+          Stack() {
+            ForEach([-1, 0, 1], (index: number) => {
+              Row()
+                .width(this.dragging ? 16 : 4)
+                .height(4)
+                .borderRadius(2)
+                .backgroundColor(this.appTheme.fontPrimary)
+                .translate({ x: index * (this.dragging ? 12 : 8) })
+            })
+          }
+          .width(40)
+          .opacity(this.dragging ? 1 : 0.35)
         }
         .width('100%')
-        .height(20)
+        .height(HANDLE_HEIGHT)
         .justifyContent(FlexAlign.Center)
+        .accessibilityText('验证窗口设置，拖动可移动窗口')
+        .onClick(() => {
+          this.showOptions = !this.showOptions
+        })
         .gesture(
           PanGesture()
             .onActionStart(() => {
+              this.showOptions = false
               this.dragStartX = this.offsetX
               this.dragStartY = this.offsetY
               this.setDragging(true)
@@ -409,12 +524,20 @@ export struct WafVerifyOverlay {
       .clip(true)
       .shadow(this.dragging ? ShadowStyle.OUTER_FLOATING_MD : ShadowStyle.OUTER_DEFAULT_MD)
       .translate({ x: this.offsetX, y: this.offsetY })
+      .onTouch((event: TouchEvent) => {
+        if (event.type == TouchType.Down && event.touches[0].y > HANDLE_HEIGHT) {
+          this.showOptions = false
+        }
+      })
       .visibility(this.positionReady ? Visibility.Visible : Visibility.Hidden)
       .onSizeChange((oldValue, newValue) => {
         this.dialogWidth = newValue.width as number
         this.dialogHeight = newValue.height as number
         this.moveTo(this.offsetX, this.offsetY)
       })
+      if (this.showOptions && this.positionReady && this.areaWidth > 0 && this.dialogHeight > 0) {
+        this.moveOptions()
+      }
     }
     .width('100%')
     .height('100%')
