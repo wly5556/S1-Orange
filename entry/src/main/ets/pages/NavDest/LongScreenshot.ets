@@ -408,8 +408,12 @@ export struct LongScreenshotPage {
   private async mergeAndShare() {
     const mergedPixelMap = mergeImage(this.areaArray)
     this.releaseAreas()
-    const shareTempFilePath = await savePixelMapToShareTempFile(this.context, mergedPixelMap)
-    mergedPixelMap.release()
+    let shareTempFilePath: string
+    try {
+      shareTempFilePath = await savePixelMapToShareTempFile(this.context, mergedPixelMap)
+    } finally {
+      await mergedPixelMap.release()
+    }
     if (shareTempFilePath !== '') {
       ShareImage(shareTempFilePath, 'png', this.context)
     } else {

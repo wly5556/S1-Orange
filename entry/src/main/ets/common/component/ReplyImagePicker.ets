@@ -67,7 +67,7 @@ export struct ReplyImagePicker {
   }
   controller: SwiperController = new SwiperController()
 
-  async upload(uris: string[]) {
+  async upload(uris: string[]): Promise<void> {
     if (uris.length == 0) {
       return
     }
@@ -79,19 +79,22 @@ export struct ReplyImagePicker {
     const limitInBytes = uploader.sizeLimitMB() << 20
     for (let i = 0; i < uris.length; i++) {
       const albumPath = uris[i]
-      const file = await fs.open(albumPath, fs.OpenMode.READ_ONLY)
-      const photoSize = fs.statSync(file.fd).size
-      if (photoSize > limitInBytes) {
-        this.getUIContext().getPromptAction().showToast({
-          message: `第${i + 1}张图片超出${uploader.sizeLimitMB()}MB的大小限制，未被上传`
-        })
+      const file: fs.File = await fs.open(albumPath, fs.OpenMode.READ_ONLY)
+      let buffer: ArrayBuffer
+      try {
+        const photoSize: number = (await fs.stat(file.fd)).size
+        if (photoSize > limitInBytes) {
+          this.getUIContext().getPromptAction().showToast({
+            message: `第${i + 1}张图片超出${uploader.sizeLimitMB()}MB的大小限制，未被上传`
+          })
+          continue
+        }
+        buffer = new ArrayBuffer(photoSize)
+        await fs.read(file.fd, buffer)
+      } finally {
         await fs.close(file)
-        continue
       }
-      const buffer = new ArrayBuffer(photoSize)
-      await fs.read(file.fd, buffer)
-      await fs.close(file)
-      const id = await uploader.upload(extractFileName(albumPath) || 'image', photoSize, buffer)
+      const id = await uploader.upload(extractFileName(albumPath) || 'image', buffer.byteLength, buffer)
       if (id) {
         if (uploader.isAttachImgUploader()) {
           this.onAttachmentImageResolved(id, albumPath)
